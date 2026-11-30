@@ -114,6 +114,45 @@ func TestCommandRejectsModelSession(t *testing.T) {
 	}
 }
 
+func TestCommandRejectsModelFileOperation(t *testing.T) {
+	fixture := sshtest.Start(t)
+	task := sshTask(t, fixture)
+	task.Op = probe.OpMkdir
+	task.Path = "/ops07"
+	raw, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "task.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipt, _ := runCommandContext(t, context.Background(), "mkdir", "--task", path)
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
+		t.Fatalf("模型的会话执行了文件操作: %+v", receipt)
+	}
+}
+
+func TestCommandRunsFileOperationForOperator(t *testing.T) {
+	fixture := sshtest.Start(t)
+	task := sshTask(t, fixture)
+	task.Op = probe.OpMkdir
+	task.Path = "/ops07"
+	task.Connection.Fingerprint = fixture.Fingerprint
+	raw, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "task.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipt, _ := runCommand(t, "mkdir", "--task", path)
+	if !receipt.OK {
+		t.Fatalf("操作员文件任务失败: %+v", receipt)
+	}
+}
+
 func TestCommandRejectsMissingArguments(t *testing.T) {
 	for _, args := range [][]string{{}, {"probe"}, {"probe", "--task"}, {"drop", "--task", "x"}} {
 		receipt, _ := runCommand(t, args...)

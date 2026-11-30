@@ -14,6 +14,7 @@ import (
 
 	"github.com/c1ayooo/4zops/internal/sshtest"
 	"github.com/c1ayooo/4zops/ops"
+	"github.com/pkg/sftp"
 )
 
 // fakeDB stands in for a registered driver; its fields are reset per test.
@@ -137,6 +138,143 @@ func dbTask(t *testing.T, kind ops.Kind) Task {
 	}
 }
 
+func fileTask(t *testing.T, fixture *sshtest.Server, op Op, path, target string) Task {
+	t.Helper()
+	task := sshTask(t, fixture, fixture.Fingerprint, fixture.Password)
+	task.RequestID = "file-" + string(op)
+	task.Op = op
+	task.Path = path
+	task.Target = target
+	return task
+}
+
+func TestTaskValidationForFileOps(t *testing.T) {
+	base := Task{
+		RequestID: "file-task", Op: OpList, Path: "/tmp",
+		Connection: ops.ConnectionSpec{
+			Kind: ops.KindSSH, Host: "host.example.test", Port: 22, Username: "reader",
+			Auth: ops.AuthPassword, Fingerprint: "SHA256:" + strings.Repeat("a", 43),
+			Source: ops.Source{Kind: ops.SourceManual, Operator: "fixture"},
+		},
+		Credential: Credential{Password: "secret"},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("合法文件任务被拒: %v", err)
+	}
+	for _, mutate := range []func(*Task){
+		func(task *Task) { task.Path = "" },
+		func(task *Task) { task.Path = "relative" },
+		func(task *Task) { task.Target = "/other" },
+		func(task *Task) { task.Op = OpRename },
+		func(task *Task) { task.Op = OpRename; task.Target = "relative" },
+		func(task *Task) { task.Statement = "SELECT 1" },
+		func(task *Task) { task.Catalog = &CatalogRequest{Level: ops.CatalogLevelDatabases} },
+	} {
+		task := base
+		mutate(&task)
+		if err := task.Validate(); err == nil {
+			t.Fatalf("非法文件任务被接受: %+v", task)
+		}
+	}
+}
+
+func TestRunFileOperations(t *testing.T) {
+	fixture := sshtest.Start(t)
+	mkdir := fileTask(t, fixture, OpMkdir, "/ops07", "")
+	if receipt := Run(context.Background(), mkdir, directDialer()); !receipt.OK {
+		t.Fatalf("建目录失败: %+v", receipt)
+	}
+	list := fileTask(t, fixture, OpList, "/ops07", "")
+	receipt := Run(context.Background(), list, directDialer())
+	if !receipt.OK || receipt.Listing == nil || receipt.Listing.Path != "/ops07" {
+		t.Fatalf("列目录回执不对: %+v", receipt)
+	}
+	rename := fileTask(t, fixture, OpRename, "/ops07", "/ops07-renamed")
+	if receipt := Run(context.Background(), rename, directDialer()); !receipt.OK {
+		t.Fatalf("重命名失败: %+v", receipt)
+	}
+	remove := fileTask(t, fixture, OpDelete, "/ops07-renamed", "")
+	if receipt := Run(context.Background(), remove, directDialer()); !receipt.OK {
+		t.Fatalf("删除失败: %+v", receipt)
+	}
+	missing := fileTask(t, fixture, OpList, "/missing", "")
+	receipt = Run(context.Background(), missing, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeNotFound {
+		t.Fatalf("不存在没有点名: %+v", receipt)
+	}
+}
+
+func TestRunFileDeleteRefusesNonEmpty(t *testing.T) {
+	fixture := sshtest.Start(t)
+	mkdir := fileTask(t, fixture, OpMkdir, "/full", "")
+	if receipt := Run(context.Background(), mkdir, directDialer()); !receipt.OK {
+		t.Fatalf("建目录失败: %+v", receipt)
+	}
+	// Create a file through the fixture's in-memory SFTP server.
+	host, port, _ := net.SplitHostPort(fixture.Address)
+	p, _ := strconv.Atoi(port)
+	connection, err := ops.NewConnection(ops.ConnectionSpec{
+		Kind: ops.KindSSH, Host: host, Port: p, Username: "fixture", Auth: ops.AuthPassword,
+		Fingerprint: fixture.Fingerprint, Source: ops.Source{Kind: ops.SourceManual, Operator: "fixture"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := ops.Dial(context.Background(), directDialer(), connection, ops.Credential{Password: fixture.Password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sftpClient, err := sftp.NewClient(client)
+	if err != nil {
+		client.Close()
+		t.Fatal(err)
+	}
+	handle, err := sftpClient.Create("/full/inside.txt")
+	if err != nil {
+		sftpClient.Close()
+		client.Close()
+		t.Fatal(err)
+	}
+	_ = handle.Close()
+	_ = sftpClient.Close()
+	_ = client.Close()
+
+	remove := fileTask(t, fixture, OpDelete, "/full", "")
+	receipt := Run(context.Background(), remove, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeNotEmpty {
+		t.Fatalf("非空目录没有点名: %+v", receipt)
+	}
+	if !strings.Contains(receipt.Error.Message, "递归") {
+		t.Fatalf("非空目录的错误没有说清后果: %q", receipt.Error.Message)
+	}
+}
+
+func TestRunFileInvalidPathAndWrongKind(t *testing.T) {
+	fixture := sshtest.Start(t)
+	bad := fileTask(t, fixture, OpMkdir, "relative", "")
+	receipt := Run(context.Background(), bad, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeInvalid {
+		t.Fatalf("相对路径没有被拒: %+v", receipt)
+	}
+	db := dbTask(t, ops.KindPostgres)
+	db.Op = OpList
+	db.Path = "/"
+	receipt = Run(context.Background(), db, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeUnsupportedKind {
+		t.Fatalf("数据库连接上的文件操作没有如实拒绝: %+v", receipt)
+	}
+}
+
+func TestRunFileRequiresTrustedHost(t *testing.T) {
+	fixture := sshtest.Start(t)
+	task := fileTask(t, fixture, OpMkdir, "/ops07", "")
+	task.Connection.Fingerprint = ""
+	receipt := Run(context.Background(), task, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeTrustChanged {
+		t.Fatalf("未信任主机没有拒绝文件操作: %+v", receipt)
+	}
+}
+
 func TestRunProbeSSHFirstTrustAndTrusted(t *testing.T) {
 	fixture := sshtest.Start(t)
 	first := sshTask(t, fixture, "", fixture.Password)
@@ -243,8 +381,8 @@ func TestTaskValidation(t *testing.T) {
 	}
 }
 
-func TestOpListMatchesValid(t *testing.T) {
-	for _, word := range strings.Split(OpList, "|") {
+func TestOpNamesMatchValid(t *testing.T) {
+	for _, word := range strings.Split(OpNames, "|") {
 		if !Op(word).Valid() {
 			t.Fatalf("usage word %q is not accepted by Valid", word)
 		}

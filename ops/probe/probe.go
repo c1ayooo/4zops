@@ -28,21 +28,32 @@ const (
 	OpCatalog Op = "catalog"
 	OpBrowse  Op = "browse"
 	OpQuery   Op = "query"
+	OpList    Op = "list"
+	OpMkdir   Op = "mkdir"
+	OpRename  Op = "rename"
+	OpDelete  Op = "delete"
 )
 
 // Valid reports whether o is one of the task words.
 func (o Op) Valid() bool {
 	switch o {
-	case OpProbe, OpCatalog, OpBrowse, OpQuery:
+	case OpProbe, OpCatalog, OpBrowse, OpQuery, OpList, OpMkdir, OpRename, OpDelete:
 		return true
 	default:
 		return false
 	}
 }
 
-// OpList is the closed word list as it appears in usage text. It must stay in
+// File reports whether the word is a directory-level file operation. Those
+// operations require an SSH connection; the database words require a database
+// connection.
+func (o Op) File() bool {
+	return o == OpList || o == OpMkdir || o == OpRename || o == OpDelete
+}
+
+// OpNames is the closed word list as it appears in usage text. It must stay in
 // sync with Valid; the test suite checks every word here is accepted.
-const OpList = "probe|catalog|browse|query"
+const OpNames = "probe|catalog|browse|query|list|mkdir|rename|delete"
 
 // MaxStatementBytes bounds one query's text. It matches the task file's size
 // budget so a statement cannot turn the ticket into an unbounded payload.
@@ -84,13 +95,15 @@ type Task struct {
 	Connection ops.ConnectionSpec `json:"connection"`
 	Credential Credential         `json:"credential"`
 
-	// One operation's payload. Catalog, Browse and Statement are read only by
-	// their matching op; the others are ignored.
+	// One operation's payload. Each op rejects the fields that belong to
+	// another op, so an illegal combination cannot reach execution.
 	Catalog   *CatalogRequest   `json:"catalog,omitempty"`
 	Browse    *ops.BrowseTarget `json:"browse,omitempty"`
 	Limit     int               `json:"limit,omitempty"`
 	Offset    int               `json:"offset,omitempty"`
 	Statement string            `json:"statement,omitempty"`
+	Path      string            `json:"path,omitempty"`
+	Target    string            `json:"target,omitempty"`
 }
 
 // TaskError names the task field that failed validation.
@@ -114,7 +127,7 @@ func (t Task) Validate() error {
 		return taskErr("request_id", "不能为空、不能超过 80 个字符或含控制字符")
 	}
 	if !t.Op.Valid() {
-		return taskErr("op", "必须是 probe/catalog/browse/query 之一（得到 %q）", t.Op)
+		return taskErr("op", "必须是封闭词表之一（得到 %q）；可选：%s", t.Op, OpNames)
 	}
 	connection, err := ops.NewConnection(t.Connection)
 	if err != nil {
@@ -123,13 +136,22 @@ func (t Task) Validate() error {
 	if err := t.Credential.opsCredential().Validate(connection.Kind(), connection.Auth()); err != nil {
 		return err
 	}
-	if t.Op == OpProbe || !connection.Kind().IsDatabase() {
-		// The database ops name an SSH connection's unsupported kind in Run;
-		// validating a shape it will never use would hide the real reason.
-		if t.Op == OpProbe && (t.Catalog != nil || t.Browse != nil || t.Statement != "" || t.Limit != 0 || t.Offset != 0) {
-			return taskErr("payload", "probe 不接受数据库操作的载荷")
+	if t.Op == OpProbe {
+		if t.Catalog != nil || t.Browse != nil || t.Statement != "" || t.Limit != 0 || t.Offset != 0 || t.Path != "" || t.Target != "" {
+			return taskErr("payload", "probe 不接受其他操作的载荷")
 		}
 		return nil
+	}
+	if t.Op.File() {
+		return t.validateFile()
+	}
+	if !connection.Kind().IsDatabase() {
+		// Run names the unsupported kind; validating a shape it will never use
+		// would hide the real reason.
+		return nil
+	}
+	if t.Path != "" || t.Target != "" {
+		return taskErr("payload", "数据库操作不接受文件路径")
 	}
 	switch t.Op {
 	case OpCatalog:
@@ -182,6 +204,32 @@ func (t Task) Validate() error {
 	return nil
 }
 
+func (t Task) validateFile() error {
+	if t.Catalog != nil || t.Browse != nil || t.Statement != "" || t.Limit != 0 || t.Offset != 0 {
+		return taskErr("payload", "文件操作不接受数据库载荷")
+	}
+	if t.Path == "" {
+		return taskErr("path", "不能为空")
+	}
+	if err := ops.ValidatePath(t.Path); err != nil {
+		return err
+	}
+	switch t.Op {
+	case OpRename:
+		if t.Target == "" {
+			return taskErr("target", "不能为空")
+		}
+		if err := ops.ValidateTarget(t.Target); err != nil {
+			return err
+		}
+	default:
+		if t.Target != "" {
+			return taskErr("target", "只有 rename 接受目标路径")
+		}
+	}
+	return nil
+}
+
 func (t Task) connection() (ops.Connection, error) {
 	return ops.NewConnection(t.Connection)
 }
@@ -205,6 +253,10 @@ const (
 	CodePermission      = "permission"
 	CodeSyntax          = "syntax"
 	CodeQueryFailed     = "query_failed"
+	CodeNotFound        = "not_found"
+	CodeNotEmpty        = "not_empty"
+	CodeExists          = "exists"
+	CodeFileFailed      = "file_failed"
 )
 
 // Trust is the SSH trust state a successful probe reports.
@@ -232,6 +284,7 @@ type Receipt struct {
 	Catalog     *ops.Catalog      `json:"catalog,omitempty"`
 	Rows        *ops.BrowseResult `json:"rows,omitempty"`
 	Query       *ops.QueryResult  `json:"query,omitempty"`
+	Listing     *ops.DirListing   `json:"listing,omitempty"`
 	Error       *ReceiptError     `json:"error,omitempty"`
 }
 
@@ -287,6 +340,12 @@ func Run(ctx context.Context, task Task, dialer ops.Dialer) Receipt {
 		client.Close()
 		return receipt
 	}
+	if task.Op.File() {
+		if connection.Kind() != ops.KindSSH {
+			return failed(receipt, CodeUnsupportedKind, fmt.Sprintf("%s 连接不支持文件操作", connection.Kind()))
+		}
+		return runFile(ctx, task, connection, credential, dialer, receipt)
+	}
 	if !connection.Kind().IsDatabase() {
 		return failed(receipt, CodeUnsupportedKind, fmt.Sprintf("%s 连接不支持%s", connection.Kind(), task.Op))
 	}
@@ -317,6 +376,72 @@ func Run(ctx context.Context, task Task, dialer ops.Dialer) Receipt {
 		return failed(receipt, CodeUnsupportedOp, fmt.Sprintf("不支持的操作 %q", task.Op))
 	}
 	return receipt
+}
+
+func runFile(ctx context.Context, task Task, connection ops.Connection, credential ops.Credential, dialer ops.Dialer, receipt Receipt) Receipt {
+	client, err := ops.Dial(ctx, dialer, connection, credential)
+	if err != nil {
+		return failed(receipt, sshFailureCode(err), err.Error())
+	}
+	defer client.Close()
+	switch task.Op {
+	case OpList:
+		listing, err := ops.ListDirectory(ctx, client, task.Path)
+		if err != nil {
+			return failed(receipt, fileFailureCode(err), err.Error())
+		}
+		receipt.OK = true
+		receipt.Listing = listing
+	case OpMkdir:
+		if err := ops.MakeDirectory(ctx, client, task.Path); err != nil {
+			return failed(receipt, fileFailureCode(err), err.Error())
+		}
+		receipt.OK = true
+	case OpRename:
+		if err := ops.RenamePath(ctx, client, task.Path, task.Target); err != nil {
+			return failed(receipt, fileFailureCode(err), err.Error())
+		}
+		receipt.OK = true
+	case OpDelete:
+		if err := ops.RemovePath(ctx, client, task.Path); err != nil {
+			return failed(receipt, fileFailureCode(err), err.Error())
+		}
+		receipt.OK = true
+	default:
+		return failed(receipt, CodeUnsupportedOp, fmt.Sprintf("不支持的文件操作 %q", task.Op))
+	}
+	return receipt
+}
+
+func fileFailureCode(err error) string {
+	switch {
+	case errors.Is(err, ops.ErrInvalid):
+		return CodeInvalid
+	case errors.Is(err, ops.ErrUnsupported):
+		return CodeUnsupportedKind
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return CodeTimeout
+	}
+	var fileErr *ops.FileError
+	if errors.As(err, &fileErr) {
+		switch fileErr.Failure {
+		case ops.FileFailureNotFound:
+			return CodeNotFound
+		case ops.FileFailurePermission:
+			return CodePermission
+		case ops.FileFailureNotEmpty:
+			return CodeNotEmpty
+		case ops.FileFailureExists:
+			return CodeExists
+		case ops.FileFailureUnsupported:
+			return CodeUnsupportedKind
+		case ops.FileFailureTimeout:
+			return CodeTimeout
+		case ops.FileFailureNetwork:
+			return CodeNetwork
+		}
+	}
+	return CodeFileFailed
 }
 
 func runCatalog(ctx context.Context, req ops.DBRequest, catalog CatalogRequest) (*ops.Catalog, error) {

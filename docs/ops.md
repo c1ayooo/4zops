@@ -1,10 +1,10 @@
 # 远程操作协议库
 
 本仓是 4zrcin 的远程操作引擎。`ops/` 是协议库：连接模型、唯一一份校验、封存与拨号接口、
-SSH 客户端，以及数据库半边（五种类型的校验、库表目录、分页浏览、只读查询与按类型注册的
-驱动）。台账、范围检查、记账、节点指令通道与页面属于外壳；节点侧执行体、文件传输与前端在
-后续工单里加。核心约束：**操作在节点上执行**，目标看到的出口是承载运行的节点的地址；凭据
-只在封存台账与执行体内存里短暂存在。
+SSH 客户端、目录级文件操作，以及数据库半边（五种类型的校验、库表目录、分页浏览、只读/写
+查询与按类型注册的驱动）。台账、范围检查、记账、节点指令通道与页面属于外壳；SSH 终端交互
+流、大文件传输与前端在后续工单里加。核心约束：**操作在节点上执行**，目标看到的出口是承载
+运行的节点的地址；凭据只在封存台账与执行体内存里短暂存在。
 
 ## 第一版的三类通道
 
@@ -12,7 +12,7 @@ SSH 客户端，以及数据库半边（五种类型的校验、库表目录、�
 | --- | --- | --- |
 | SSH 终端 | 探测主机指纹、口令/私钥拨号 | 交互流（08）、节点执行体（05） |
 | 数据库 | 五种类型的默认端口与校验、库表目录、分页浏览、只读查询、Redis/MongoDB 专门处理、按类型注册的驱动 | 执行体与操作（05、06） |
-| 文件 | 带预算的 SFTP 目录读取 | 上传下载与执行体（07、09） |
+| 文件 | 带预算的 SFTP 目录读取、建目录、重命名、删除 | 上传下载与交互流（09） |
 
 ## 连接模型
 
@@ -101,6 +101,22 @@ PostgreSQL 63、SQL Server 128、MongoDB 64、Redis 是 0..255 的数字库号�
 - `GenerateKeyPair()` 生成 ed25519 密钥对：返回 authorized_keys 形式的公钥与 PEM 私钥，
   私钥交给调用方封存。
 
+## 文件操作（请求类）
+
+只做目录级请求，大文件读写留给交互流；所有函数先过 `ValidatePath`：
+
+- `ListDirectory(ctx, client, path)`：一层目录，名称/大小/权限字符串/修改时间/是否目录；
+  点目录项省略；超过 `MaxDirectoryEntries=1000` 置 `truncated` 并写 note。
+- `MakeDirectory(ctx, client, path)`：只建一层，目标已存在时 `exists`，不覆盖、不 `-p`。
+- `RenamePath(ctx, client, from, to)`：目标已存在时 `exists`，错误说明「重命名会覆盖目标，未执行」；
+  源不存在 `not_found`。
+- `RemovePath(ctx, client, path)`：文件直接删；目录先看是否为空，非空返回 `not_empty` 并说明
+  「不做递归删除」；读取被预算截断且无法确认空时返回 `failed`，不删。
+- 路径必须绝对且已是 clean 形式：拒绝 `.`/`..`、重复或末尾斜杠、控制字符、超过 4096 字节；
+  错误是 `*FieldError`（字段 path/target）并 unwrap 到 `ErrInvalid`。
+- 失败是 `*FileError`，`Failure` 为 not_found/permission/not_empty/exists/unsupported/timeout/
+  network/failed；SFTP 状态码 2/3/8 分别映射不存在/权限/不支持，其他未知归 failed。
+
 ## 数据库半边
 
 数据库操作走 `DBRequest{Connection, Credential, Dialer}`：`Dialer` 为 nil 时驱动用直连，
@@ -166,15 +182,17 @@ ops.RegisterDBDriver(postgres.Driver())
   `buildInfo`）。失败是 `*ProbeError`，`Failure` 为 auth/network/timeout/unsupported/failed，
   节点执行体据此点名原因。
 - `ops/probe` 是节点侧执行体核心：`Task`（request_id、op、not_after、connection、
-  credential + 按操作的 catalog/browse/limit/offset/statement）与 `Receipt`（ok、
+  credential + 按操作的 catalog/browse/limit/offset/statement/path/target）与 `Receipt`（ok、
   fingerprint、trust、version、catalog、rows、query{read_only,affected,rows}、
-  error{code,message}）。操作词表是封闭集合：`probe`、`catalog`、`browse`、`query`；每种
-  操作有自己的字段校验。SSH 探测先取指纹：无记录时 `trust=first_trust` 且不发凭据；已有记录
-  且匹配时再拨号验证认证，`trust=trusted`；指纹变化返回 `trust_changed`。
+  listing{path,entries,truncated,note}、error{code,message}）。操作词表是封闭集合：
+  `probe`、`catalog`、`browse`、`query`、`list`、`mkdir`、`rename`、`delete`；每种操作有
+  自己的字段校验。SSH 探测先取指纹：无记录时 `trust=first_trust` 且不发凭据；已有记录且匹配
+  时再拨号验证认证，`trust=trusted`；指纹变化返回 `trust_changed`。文件操作要求已信任的
+  指纹（`ops.Dial` 的既有语义），没有指纹时回 `trust_changed`。
 - `extension/` 是引擎适配：贡献一个不在模型发现里的 `ops` 命令
-  （`ops <probe|catalog|browse|query> --task <file>`）。执行体只接受引擎结构性标记的操作员
-  直连命令通道（模型 bash 会话没有这个标记，不靠会话标题）；任务票据在运行前删除。隧道
-  节点由启动器的指令循环直接调用 `ops/probe`。
+  （`ops <op> --task <file>`）。执行体只接受引擎结构性标记的操作员直连命令通道（模型 bash
+  会话没有这个标记，不靠会话标题）；任务票据在运行前删除。隧道节点由启动器的指令循环直接
+  调用 `ops/probe`。
 - `ops/drivers` 注册五种数据库驱动；协议库本身仍不 import 驱动。
 - 凭据交接（V2）：本地/直连节点由控制面在 case 目录写一次性任务票据（0600，执行体读后即删）；
   隧道节点把同一个 `Task` 放在认证的指令体里（`/node/next` → `/node/ops-result`）。
@@ -200,8 +218,8 @@ ops.RegisterDBDriver(postgres.Driver())
 ## 已知限制
 
 - 数据库的目录、浏览、查询与写操作已实现；查询历史与接口落在外壳（case 目录的
-  `.ops/query-history.jsonl`），写开关的每次切换记在连接台账行内。SFTP 上传下载、SSH 终端
-  交互流与前端尚未实现。
+  `.ops/query-history.jsonl`），写开关的每次切换记在连接台账行内。目录级文件操作（列目录、
+  建目录、重命名、删除）已实现；SFTP 上传下载、SSH 终端交互流与前端尚未实现。
 - 协议库不提供封存与直连代理实现；`Sealer` 与 `Dialer` 必须由使用方注入。`ops/proxydial`
   是可选包，支持明文 HTTP CONNECT，不支持 HTTPS 代理 TLS 与 SOCKS。
 - 数据库驱动必须显式 import 并注册；没注册的类型返回 `ErrDriverMissing`。`ops` 核心本身

@@ -50,7 +50,7 @@ func (e *Extension) Load(scope *extension.Scope) error {
 		return err
 	}
 	e.endpoint = endpoint
-	usage := "ops " + probe.OpList + " --task <file>"
+	usage := "ops " + probe.OpNames + " --task <file>"
 	return extension.Add(scope, coretool.Command{
 		Name:           CommandName,
 		Usage:          "Usage: " + usage,

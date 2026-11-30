@@ -5,9 +5,9 @@
 内存里存在，控制台的接口面永远不回显。
 
 第一版三类通道：SSH 终端、数据库客户端、SFTP 文件上传下载。本仓现在有协议库（连接模型、
-唯一一份校验、封存与拨号接口、SSH 与数据库半边含只读/写查询）和引擎适配 `extension/`
-（节点执行体装配，操作词表 `probe`/`catalog`/`browse`/`query`）；SSH 终端交互流、文件传输
-与前端在后续工单里加。
+唯一一份校验、封存与拨号接口、SSH 与数据库半边含只读/写查询、目录级文件操作）和引擎适配
+`extension/`（节点执行体装配，操作词表 `probe`/`catalog`/`browse`/`query`/`list`/`mkdir`/
+`rename`/`delete`）；SSH 终端交互流、大文件传输与前端在后续工单里加。
 
 ## 在 4zrcin 里的位置
 
@@ -28,6 +28,7 @@ ops/                    协议库，只依赖标准库、golang.org/x/crypto/ssh
   sealer.go             Sealer 与 Dialer 接口（由使用方注入，本仓不带实现）
   ssh.go                探测主机指纹、口令与私钥拨号、指纹变化拒绝
   directory.go          带预算的 SFTP 目录读取
+  fileops.go            路径校验、目录列表、建目录、重命名、删除与文件错误分类
   key.go                ed25519 密钥对生成
   revision.go           修订号冲突判定
   db.go / db_rows.go    数据库目录、浏览、只读查询与版本探测
