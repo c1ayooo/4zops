@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zops/ops"
-	mssqldrv "github.com/microsoft/go-mssqldb"
+	mssqldrv "github.com/denisenkom/go-mssqldb"
 )
 
 type recordingDialer struct {
@@ -98,7 +98,14 @@ func TestConfigPreservesPasswordAndAddress(t *testing.T) {
 }
 
 func TestInjectedDialerIsUsed(t *testing.T) {
-	c := testConnection(t)
+	spec := testConnection(t).Spec()
+	// denisenkom resolves a hostname locally before calling the custom dialer;
+	// an IP keeps this test on the injected dialer.
+	spec.Host = "127.0.0.1"
+	c, err := ops.NewConnection(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dialer := &recordingDialer{err: errors.New("stop")}
 	db, err := open(c, ops.Credential{Password: "secret"}, dialer)
 	if err != nil {

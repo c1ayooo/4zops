@@ -17,8 +17,8 @@ import (
 
 	"github.com/c1ayooo/4zops/ops"
 	"github.com/c1ayooo/4zops/ops/internal/dbutil"
-	mssqldrv "github.com/microsoft/go-mssqldb"
-	"github.com/microsoft/go-mssqldb/msdsn"
+	mssqldrv "github.com/denisenkom/go-mssqldb"
+	"github.com/denisenkom/go-mssqldb/msdsn"
 )
 
 type driver struct{}
@@ -37,7 +37,6 @@ func configFor(c ops.Connection, cred ops.Credential) msdsn.Config {
 		Database:    c.Database(),
 		DialTimeout: 8 * time.Second,
 		Encryption:  msdsn.EncryptionDisabled,
-		Protocols:   []string{"tcp"},
 	}
 }
 
