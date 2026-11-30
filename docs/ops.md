@@ -1,16 +1,17 @@
 # 远程操作协议库
 
 本仓是 4zrcin 的远程操作引擎。`ops/` 是协议库：连接模型、唯一一份校验、封存与拨号接口、
-SSH 客户端。台账、范围检查、记账、节点指令通道与页面属于外壳；节点侧执行体、数据库客户端与
-文件传输在后续工单里加。核心约束：**操作在节点上执行**，目标看到的出口是承载运行的节点的
-地址；凭据只在封存台账与执行体内存里短暂存在。
+SSH 客户端，以及数据库半边（五种类型的校验、库表目录、分页浏览、只读查询与按类型注册的
+驱动）。台账、范围检查、记账、节点指令通道与页面属于外壳；节点侧执行体、文件传输与前端在
+后续工单里加。核心约束：**操作在节点上执行**，目标看到的出口是承载运行的节点的地址；凭据
+只在封存台账与执行体内存里短暂存在。
 
 ## 第一版的三类通道
 
 | 通道 | 本仓现在有什么 | 后续工单 |
 | --- | --- | --- |
 | SSH 终端 | 探测主机指纹、口令/私钥拨号 | 交互流（08）、节点执行体（05） |
-| 数据库 | 连接模型与校验覆盖 MySQL、PostgreSQL、SQL Server、Redis、MongoDB | 协议库（02）、执行体与操作（05、06） |
+| 数据库 | 五种类型的默认端口与校验、库表目录、分页浏览、只读查询、Redis/MongoDB 专门处理、按类型注册的驱动 | 执行体与操作（05、06） |
 | 文件 | 带预算的 SFTP 目录读取 | 上传下载与执行体（07、09） |
 
 ## 连接模型
@@ -21,10 +22,10 @@ SSH 客户端。台账、范围检查、记账、节点指令通道与页面属�
 | --- | --- |
 | `kind` | `ssh`、`mysql`、`postgres`、`mssql`、`redis`、`mongodb` 之一 |
 | `host` | IP 或 DNS 主机名；拒绝未指定/组播/链路本地地址、控制字符、`host:port`、方括号 IPv6 |
-| `port` | 1..65535；当前必须显式填写，各类型的默认端口由数据库半边的工单实现 |
+| `port` | 1..65535，必须显式填写；`DefaultPort(kind)` 给出 3306/5432/1433/6379/27017 供前端预填，模型不静默改端口 |
 | `username` | `ssh`/`mysql`/`postgres`/`mssql` 必填；`redis`/`mongodb` 可空；≤128，无控制字符 |
 | `auth` | `password` 或 `key`；`key` 只用于 `ssh` |
-| `database` | `ssh` 必须为空；数据库类 ≤128，无控制字符 |
+| `database` | `ssh` 必须为空；各数据库类型见下节；空表示未指定（服务端级；Redis 空即 0 号库） |
 | `fingerprint` | `ssh` 可选，`SHA256:` 加 43 位 base64；数据库类必须为空 |
 | `source` | `fact`（带事实编号）或 `manual`（带操作员），两者互斥 |
 | `allow_write` | 只用于数据库类，默认 `false`；`ssh` 必须为 `false` |
@@ -34,7 +35,8 @@ SSH 客户端。台账、范围检查、记账、节点指令通道与页面属�
 不导出，只能经 `NewConnection(ConnectionSpec)` 构造；JSON 解码也走同一个校验，所以台账文件
 里不合法的组合载入时直接报错，而不是变成一条活连接。
 
-长度上限：主机 253（单个标签 63）、用户名 128、库名 128、来源文本 200；所有文本字段拒绝
+长度上限：主机 253（单个标签 63）、用户名 128、来源文本 200；库名上限按类型（MySQL 64、
+PostgreSQL 63、SQL Server 128、MongoDB 64、Redis 是 0..255 的数字库号）；所有文本字段拒绝
 控制字符（口令与私钥按秘密原样处理，只限长度，见下节）。
 
 `ops.CheckRevision(stored, expected)` 是修订号乐观并发的判定：不一致返回 `ErrConflict`
@@ -60,6 +62,8 @@ SSH 客户端。台账、范围检查、记账、节点指令通道与页面属�
 - `Credential.Validate(kind, auth)`：凭据与所选认证方式。
 - `Validate(spec, credential)`：两半一起跑；模型的声明、操作员的手工填写、指令通道上的操作
   都调它。
+- `DBRequest.Validate()` 与 `BrowseTarget.Validate(kind)`：数据库操作前的连接/凭据与
+  库/模式/表标识符；`ValidateDatabaseName(kind, name)` 单独校验库名。
 
 失败返回 `*FieldError`（`Field` + `Reason`），消息点名是哪个字段、为什么，并 unwrap 到
 `ErrInvalid`，调用方用 `errors.Is(err, ErrInvalid)` 判定即可。文本字段只去掉首尾空白，其余
@@ -73,7 +77,9 @@ SSH 客户端。台账、范围检查、记账、节点指令通道与页面属�
   关联数据，封存块不能挪到另一条连接。外壳用实例签名密钥派生的密钥实现；实例密钥轮换后
   旧块解封失败，如实回「请重新登记」，不做兜底。
 - `Dialer`：`DialContext(ctx, network, address)`，签名与 `net.Dialer` 一致。使用方决定出网
-  方式（直连、代理、隧道），协议库不参与选路。
+  方式（直连、代理、隧道），协议库不参与选路。`ops/proxydial` 是可选的 HTTP CONNECT 实现，
+  不含全局配置，也不被 `ops` 核心 import。
+- `DBDriver`：数据库半边按类型注册的驱动接口（见下节）；`ops` 不 import 任何实现。
 
 ## SSH 客户端
 
@@ -95,24 +101,85 @@ SSH 客户端。台账、范围检查、记账、节点指令通道与页面属�
 - `GenerateKeyPair()` 生成 ed25519 密钥对：返回 authorized_keys 形式的公钥与 PEM 私钥，
   私钥交给调用方封存。
 
+## 数据库半边
+
+数据库操作走 `DBRequest{Connection, Credential, Dialer}`：`Dialer` 为 nil 时驱动用直连，
+非 nil 时所有原始 TCP 都经它出站（`ops/proxydial` 提供 HTTP CONNECT 实现）。
+
+### 驱动按类型注册
+
+`ops` 核心不 import 任何数据库驱动。使用方显式注册需要的那几种：
+
+```go
+ops.RegisterDBDriver(mysql.Driver())
+ops.RegisterDBDriver(postgres.Driver())
+```
+
+驱动包在 `ops/drivers/{mysql,postgres,mssql,redis,mongodb}`。没注册的类型在调用时返回
+`ErrDriverMissing`（如实说不支持），不会静默回退；没 import 的驱动不进入最终二进制。
+同一类型重复注册或注册非数据库类型会 panic，这是装配期的编程错误。
+
+### 目录、浏览与只读查询
+
+- `Databases(ctx, req)` 返回可连接的数据库（Redis 是 `INFO keyspace` 里的非空逻辑库；
+  MongoDB 是 `ListDatabaseNames`）。
+- `Tables(ctx, req, database, schema)` 返回表（SQL）或集合（MongoDB）。MySQL 没有独立的
+  schema 层级，传非空 schema 会被点名拒绝；PostgreSQL/SQL Server 按 schema 过滤；行数是
+  服务端估算。Redis 没有表层级，返回 `ErrUnsupported`。
+- `Columns(ctx, req, database, schema, table)` 返回列名、类型与可空性；MongoDB 没有固定列，
+  从最多 50 条文档采样顶层字段并注明“采样字段”，集合为空时不编造字段；Redis 没有列层级，
+  返回 `ErrUnsupported`。
+- `Browse(ctx, req, BrowseTarget{Database, Schema, Name}, limit, offset)` 读一页：默认 50 行，
+  上限 `BrowseRowCap=200`，单元格上限 `BrowseCellCap=512` 字节；超限时 `RowsTruncated` /
+  `CellsTruncated` 置位并写进 note。Redis 的 `Name` 是键模式（空为 `*`），按 `SCAN` 采样，
+  TTL 与值按类型取前 10 项；MongoDB 的 `Name` 是集合，按文档字段并集展示。
+- 标识符只接受简单 ASCII：SQL 是字母/数字/下划线/`$`、以字母或下划线开头；MongoDB 集合还
+  允许点和连字符。带路径、引号、反引号、方括号、分号、空白的名字在进入驱动前就被拒。
+- `ReadOnlyQuery(ctx, req, text)` 只跑单条只读 SQL：
+  - MySQL/PostgreSQL 接受 SELECT/SHOW/DESCRIBE/EXPLAIN/WITH，拒绝多语句、INTO、加锁子句与
+    写关键字；语句在**只读事务**里执行（MySQL `START TRANSACTION READ ONLY`、PostgreSQL
+    `BEGIN READ ONLY`），所以即使 CTE 里夹带写操作也不会落地。
+  - SQL Server 没有只读事务，只接受 SELECT/WITH，并对写关键字、SELECT INTO 与
+    UPDLOCK/HOLDLOCK/XLOCK/TABLOCKX 等锁提示逐词拒绝；数据库登录本身的只读权限仍是最后一道
+    边界。
+  - Redis/MongoDB 没有 SQL，返回 `ErrUnsupported`。
+  - 写语句在这个接口的任何路径都不会被执行；“允许写操作”的写路径属于后续的数据库操作工单。
+
+### 错误
+
+`ErrDriverMissing`（驱动未注册）、`ErrReadOnly`（非只读查询，带拒绝原因）、`ErrUnsupported`
+（该类型没有这个层级/操作）；字段错误仍是 `*FieldError`，unwrap 到 `ErrInvalid`。
+
 ## 支持的数据库类型与认证方式
 
-| 类型 | 认证 | 用户名 | 数据库名 |
-| --- | --- | --- | --- |
-| `mysql` | 口令 | 必填 | 选填 |
-| `postgres` | 口令 | 必填 | 选填 |
-| `mssql` | 口令 | 必填 | 选填 |
-| `redis` | 口令（可为空） | 选填 | 选填 |
-| `mongodb` | 口令（可为空） | 选填 | 选填 |
+| 类型 | 默认端口 | 认证 | 用户名 | 数据库名 |
+| --- | --- | --- | --- | --- |
+| `mysql` | 3306 | 口令 | 必填 | 选填；简单标识符 ≤64 |
+| `postgres` | 5432 | 口令 | 必填 | 选填；简单标识符 ≤63 |
+| `mssql` | 1433 | 口令 | 必填 | 选填；简单标识符 ≤128 |
+| `redis` | 6379 | 口令（可为空） | 选填 | 0..255 的数字库号；空即 0 |
+| `mongodb` | 27017 | 口令（可为空） | 选填 | 选填；字母/数字/下划线/连字符 ≤64 |
 
-数据库类型不接受私钥认证。默认端口的填充、库表目录、分页浏览与只读查询由数据库半边的
-工单实现；本仓只保证这些连接能被合法地描述、校验、封存与落账。
+数据库类型不接受私钥认证。默认端口只是给前端预填，连接模型仍要求显式端口。
 
 ## 已知限制
 
-- 本仓目前只有协议库的 SSH 半边：数据库客户端、SFTP 上传下载、SSH 终端交互流与节点执行体
-  尚未实现。
-- 协议库不提供任何封存、代理或直连实现；`Sealer` 与 `Dialer` 必须由使用方注入。
+- 数据库半边已实现；SFTP 上传下载、SSH 终端交互流、节点执行体与前端尚未实现。
+- 协议库不提供封存与直连代理实现；`Sealer` 与 `Dialer` 必须由使用方注入。`ops/proxydial`
+  是可选包，支持明文 HTTP CONNECT，不支持 HTTPS 代理 TLS 与 SOCKS。
+- 数据库驱动必须显式 import 并注册；没注册的类型返回 `ErrDriverMissing`。`ops` 核心本身
+  不依赖任何驱动。
+- MySQL 注入拨号器时，每次打开句柄都会在 go-sql-driver 的进程级网络表里注册一个名字（驱动
+  没有注销 API）；句柄有界且长生命周期，直连句柄不注册。
+- PostgreSQL 跨库列目录/浏览会为目标库另建连接；MongoDB 以连接里的库作为认证源，查询按参数
+  里的库选择。
+- MongoDB 沿用旧客户端：启用 TLS 且跳过证书校验，明文 MongoDB 会连接失败；连接模型暂无 TLS
+  开关。
+- SQL Server 没有只读事务：只读屏障是语句分类器，最终边界是数据库登录自身的只读权限。
+- 标识符只支持简单 ASCII；带引号、Unicode 或路径的名字会被拒。目录不做条目上限；浏览行数
+  上限 200、单元格 512 字节。
+- Redis 的键浏览是 `SCAN` 采样（不是快照），每个键的值最多取 10 项；MongoDB 的列是文档采样
+  字段，不是固定 schema。
 - 主机指纹只认 OpenSSH 的 `SHA256:` 格式，不保存 MD5。
 - 目录读取的预算是 1000 条 / 1 MiB / 单包 256 KiB；超出部分不返回。
 - 没有 SSH 跳板、端口转发、代理转发；并发会话上限与空闲超时属于节点执行体。
@@ -122,7 +189,8 @@ SSH 客户端。台账、范围检查、记账、节点指令通道与页面属�
 
 ## 来源与许可
 
-SSH 探测与拨号、带预算的目录读取、密钥对生成与 `ops/internal/sshtest` 假服务搬自旧项目
-4zreco（2026-09-15 快照，Apache-2.0），同一作者；这些代码随本仓以 4zrcin 的 AGPL-3.0 发布。
-没有搬运：自带的存储表与主密钥文件管理、系统代理拨号器、HTTP 处理器、数据库客户端。本仓
-不带 LICENSE 文件，随 4zrcin 以 AGPL-3.0 发布。
+SSH 探测与拨号、带预算的目录读取、密钥对生成、`ops/internal/sshtest` 假服务、数据库五类的
+校验/目录/浏览/只读查询与 `ops/proxydial` 的 HTTP CONNECT 拨号搬自旧项目 4zreco
+（2026-09-15 快照，Apache-2.0），同一作者；这些代码随本仓以 4zrcin 的 AGPL-3.0 发布。
+没有搬运：自带的存储表与主密钥文件管理、系统代理选路、HTTP 处理器。本仓不带 LICENSE 文件，
+随 4zrcin 以 AGPL-3.0 发布。

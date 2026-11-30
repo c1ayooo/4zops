@@ -26,6 +26,15 @@ var (
 	ErrDial = errors.New("ops: 拨号目标失败")
 	// ErrNoDialer means the consumer did not inject a Dialer.
 	ErrNoDialer = errors.New("ops: 未注入拨号器")
+	// ErrDriverMissing means no driver package registered an opener for this
+	// database kind. The build still works; the operation does not.
+	ErrDriverMissing = errors.New("ops: 数据库驱动未注册")
+	// ErrReadOnly means a query was refused because only read-only statements
+	// may run through this path.
+	ErrReadOnly = errors.New("ops: 只允许只读查询")
+	// ErrUnsupported means the connection kind has no such level or operation
+	// (for example tables and columns on Redis).
+	ErrUnsupported = errors.New("ops: 该连接类型不支持这个操作")
 )
 
 // FieldError names the input field that failed validation and why.

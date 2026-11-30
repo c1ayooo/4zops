@@ -32,6 +32,7 @@ type kindRules struct {
 	database         bool // a database name is allowed
 	fingerprint      bool // a host fingerprint is allowed
 	allowWrite       bool // the allow-write switch is allowed
+	defaultPort      int  // conventional port; 0 when the kind has none
 }
 
 var kindDefs = [...]struct {
@@ -39,11 +40,11 @@ var kindDefs = [...]struct {
 	rules kindRules
 }{
 	{KindSSH, kindRules{keyAuth: true, fingerprint: true}},
-	{KindMySQL, kindRules{database: true, allowWrite: true}},
-	{KindPostgres, kindRules{database: true, allowWrite: true}},
-	{KindMSSQL, kindRules{database: true, allowWrite: true}},
-	{KindRedis, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true}},
-	{KindMongoDB, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true}},
+	{KindMySQL, kindRules{database: true, allowWrite: true, defaultPort: 3306}},
+	{KindPostgres, kindRules{database: true, allowWrite: true, defaultPort: 5432}},
+	{KindMSSQL, kindRules{database: true, allowWrite: true, defaultPort: 1433}},
+	{KindRedis, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true, defaultPort: 6379}},
+	{KindMongoDB, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true, defaultPort: 27017}},
 }
 
 // Valid reports whether k is one of the supported kinds.
@@ -51,6 +52,9 @@ func (k Kind) Valid() bool {
 	_, ok := rulesFor(k)
 	return ok
 }
+
+// IsDatabase reports whether k is a database kind (every kind except SSH).
+func (k Kind) IsDatabase() bool { return k.Valid() && k != KindSSH }
 
 func rulesFor(k Kind) (kindRules, bool) {
 	for _, def := range kindDefs {
@@ -195,6 +199,14 @@ func (c Connection) Spec() ConnectionSpec {
 	}
 }
 
+// WithDatabase returns a copy of c with its database set. The name goes
+// through the same per-kind validation as a new connection.
+func (c Connection) WithDatabase(database string) (Connection, error) {
+	spec := c.Spec()
+	spec.Database = database
+	return NewConnection(spec)
+}
+
 // MarshalJSON encodes the validated spec. There is no credential in a
 // Connection, so nothing secret can ride along.
 func (c Connection) MarshalJSON() ([]byte, error) { return json.Marshal(c.Spec()) }
@@ -218,7 +230,6 @@ func (c *Connection) UnmarshalJSON(data []byte) error {
 const (
 	maxHost       = 253
 	maxUsername   = 128
-	maxDatabase   = 128
 	maxSourceText = 200
 )
 
@@ -339,13 +350,10 @@ func validateDatabase(kind Kind, rules kindRules, database string) error {
 		}
 		return nil
 	}
-	if len(database) > maxDatabase {
-		return fieldErr("database", "长度超过 %d（得到 %d）", maxDatabase, len(database))
+	if database == "" {
+		return nil
 	}
-	if strings.ContainsFunc(database, unicode.IsControl) {
-		return fieldErr("database", "包含控制字符")
-	}
-	return nil
+	return ValidateDatabaseName(kind, database)
 }
 
 func validateFingerprint(kind Kind, rules kindRules, fingerprint string) error {
