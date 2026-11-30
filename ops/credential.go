@@ -26,15 +26,27 @@ type Credential struct {
 // String keeps secrets out of %v output.
 func (c Credential) String() string { return "ops.Credential{redacted}" }
 
+// GoString keeps secrets out of %#v output. Direct field access remains the
+// sealing path.
+func (c Credential) GoString() string { return "ops.Credential{redacted}" }
+
+// MarshalJSON refuses to serialize a credential. A sealer or a node-transport
+// encoder must encode the three fields explicitly; views, logs, records and
+// notifications must never carry them.
+func (c Credential) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("ops: 凭据不能直接序列化；封存实现需显式编码字段")
+}
+
 // Validate checks the credential against a connection's kind and
 // authentication method. It does not rewrite values: a field that does not
 // belong to the chosen method is rejected.
 func (c Credential) Validate(kind Kind, auth Auth) error {
-	if !kind.Valid() {
-		return fieldErr("kind", "必须是 ssh、mysql、postgres、mssql、redis、mongodb 之一（得到 %q）", kind)
+	rules, ok := rulesFor(kind)
+	if !ok {
+		return invalidKind(kind)
 	}
-	if !auth.Valid() {
-		return fieldErr("auth", "必须是 password 或 key（得到 %q）", auth)
+	if err := validateAuth(kind, auth, rules); err != nil {
+		return err
 	}
 	switch auth {
 	case AuthPassword:
@@ -47,13 +59,10 @@ func (c Credential) Validate(kind Kind, auth Auth) error {
 		if len(c.Password) > maxPassword {
 			return fieldErr("credential.password", "长度超过 %d（得到 %d）", maxPassword, len(c.Password))
 		}
-		if c.Password == "" && kind != KindRedis && kind != KindMongoDB {
+		if c.Password == "" && !rules.passwordOptional {
 			return fieldErr("credential.password", "不能为空")
 		}
 	case AuthKey:
-		if kind != KindSSH {
-			return fieldErr("auth", "只有 SSH 连接支持私钥认证（%s 使用 key）", kind)
-		}
 		if c.Password != "" {
 			return fieldErr("credential.password", "私钥认证不接受口令")
 		}

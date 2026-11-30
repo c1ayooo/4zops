@@ -23,8 +23,9 @@ var errHostKeyObserved = errors.New("ops: 探测已取得主机指纹，主动�
 // authentication method. The host key check completes before the client would
 // authenticate, so a probe never sends a password or key. An empty ledger
 // fingerprint is the first-trust case: the operator confirms what Probe
-// returned. A different recorded value means the host key changed; Dial
-// enforces that.
+// returned. A recorded fingerprint that does not match returns
+// ErrHostKeyChanged; re-trusting a host means clearing the record on purpose
+// and probing again.
 func Probe(ctx context.Context, dialer Dialer, c Connection) (string, error) {
 	if err := requireSSH(c); err != nil {
 		return "", err
@@ -35,6 +36,9 @@ func Probe(ctx context.Context, dialer Dialer, c Connection) (string, error) {
 		return errHostKeyObserved
 	})
 	if errors.Is(err, errHostKeyObserved) && fingerprint != "" {
+		if recorded := c.Fingerprint(); recorded != "" && subtle.ConstantTimeCompare([]byte(fingerprint), []byte(recorded)) != 1 {
+			return "", fmt.Errorf("%w：记录 %s，实际 %s", ErrHostKeyChanged, recorded, fingerprint)
+		}
 		return fingerprint, nil
 	}
 	return "", err
@@ -48,11 +52,11 @@ func Dial(ctx context.Context, dialer Dialer, c Connection, credential Credentia
 	if err := requireSSH(c); err != nil {
 		return nil, err
 	}
-	if err := credential.Validate(c.Kind(), c.Auth()); err != nil {
-		return nil, err
-	}
 	if !ValidFingerprint(c.Fingerprint()) {
 		return nil, ErrTrust
+	}
+	if err := credential.Validate(c.Kind(), c.Auth()); err != nil {
+		return nil, err
 	}
 	var auth ssh.AuthMethod
 	if c.Auth() == AuthPassword {

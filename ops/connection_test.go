@@ -94,13 +94,13 @@ func TestConnectionValidation(t *testing.T) {
 			t.Fatalf("非法类型 %q 未被点名拒绝: %v", kind, err)
 		}
 	}
-	for _, kind := range allKinds {
+	for _, def := range kindDefs {
 		spec := manualSpec()
-		spec.Kind = kind
+		spec.Kind = def.kind
 		spec.Username = "reader"
 		spec.Auth = AuthPassword
 		if _, err := NewConnection(spec); err != nil {
-			t.Fatalf("合法类型 %q 被拒: %v", kind, err)
+			t.Fatalf("合法类型 %q 被拒: %v", def.kind, err)
 		}
 	}
 
@@ -111,13 +111,16 @@ func TestConnectionValidation(t *testing.T) {
 			t.Fatalf("非法认证方式 %q 未被点名拒绝: %v", auth, err)
 		}
 	}
-	for _, kind := range allKinds[1:] {
+	for _, def := range kindDefs {
+		if def.kind == KindSSH {
+			continue
+		}
 		spec := manualSpec()
-		spec.Kind = kind
+		spec.Kind = def.kind
 		spec.Username = "reader"
 		spec.Auth = AuthKey
 		if _, err := NewConnection(spec); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "auth") {
-			t.Fatalf("数据库类型 %q 接受了私钥认证: %v", kind, err)
+			t.Fatalf("数据库类型 %q 接受了私钥认证: %v", def.kind, err)
 		}
 	}
 
@@ -290,6 +293,10 @@ func TestConnectionJSONRoundTrip(t *testing.T) {
 	}
 }
 
+// The old project's TestEncryptedStoreOwnershipRevisionAndKeyPersistence
+// covered its storage table, master key and owner filter, all of which stay in
+// the shell's ledger. Only the revision-conflict rule is credential-free and
+// belongs here.
 func TestCheckRevision(t *testing.T) {
 	if err := CheckRevision(4, 4); err != nil {
 		t.Fatalf("相同修订号被拒: %v", err)
@@ -323,12 +330,15 @@ func TestGenerateKeyPair(t *testing.T) {
 
 func TestCredentialStringRedacted(t *testing.T) {
 	credential := Credential{Password: "top-secret", PrivateKey: "key-material", Passphrase: "passphrase-material"}
-	for _, format := range []string{"%v", "%+v", "%s"} {
+	for _, format := range []string{"%v", "%+v", "%s", "%#v"} {
 		out := fmt.Sprintf(format, credential)
 		for _, secret := range []string{"top-secret", "key-material", "passphrase-material"} {
 			if strings.Contains(out, secret) {
 				t.Fatalf("%s 输出泄露了凭据: %s", format, out)
 			}
 		}
+	}
+	if _, err := json.Marshal(credential); err == nil {
+		t.Fatal("凭据被 JSON 序列化了")
 	}
 }

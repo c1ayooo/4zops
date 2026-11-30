@@ -42,6 +42,12 @@ func (r *directoryReader) limit() (int, error) {
 	return 0, errDirectoryLimit
 }
 
+// truncated reports whether the wire budget stopped the read or the decoded
+// directory exceeds the display limit.
+func (r *directoryReader) truncated(entries int) bool {
+	return r.limited.Load() || entries > MaxDirectoryEntries
+}
+
 func (r *directoryReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -131,7 +137,7 @@ func ReadDirBounded(ctx context.Context, client *ssh.Client, remote string) ([]o
 	if ctx.Err() != nil {
 		return nil, false, ctx.Err()
 	}
-	truncated := reader.limited.Load() || len(entries) > MaxDirectoryEntries
+	truncated := reader.truncated(len(entries))
 	if err != nil && !(reader.limited.Load() && len(entries) > 0) {
 		return nil, false, err
 	}

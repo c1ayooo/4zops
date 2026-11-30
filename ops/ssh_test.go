@@ -58,10 +58,17 @@ func TestProbeAndHostKeyValidationBeforeCredentials(t *testing.T) {
 	if _, err = Dial(ctx, testDialer, mustConnection(t, untrustedSpec), Credential{Password: f.Password}); !errors.Is(err, ErrTrust) || f.AuthCalls.Load() != 0 {
 		t.Fatal("未记录的指纹未被拒绝或泄露了口令", err)
 	}
+	if _, err = Dial(ctx, testDialer, mustConnection(t, untrustedSpec), Credential{}); !errors.Is(err, ErrTrust) {
+		t.Fatal("未记录指纹时先报了凭据错误，而不是 ErrTrust", err)
+	}
 
 	changedSpec := fixtureSpec(f)
 	changedSpec.Fingerprint = "SHA256:" + strings.Repeat("a", 43)
-	_, err = Dial(ctx, testDialer, mustConnection(t, changedSpec), Credential{Password: f.Password})
+	changed := mustConnection(t, changedSpec)
+	if _, err = Probe(ctx, testDialer, changed); !errors.Is(err, ErrHostKeyChanged) || f.AuthCalls.Load() != 0 {
+		t.Fatal("探测没有拒绝变化的主机指纹或泄露了认证材料", err)
+	}
+	_, err = Dial(ctx, testDialer, changed, Credential{Password: f.Password})
 	if !errors.Is(err, ErrHostKeyChanged) || f.AuthCalls.Load() != 0 {
 		t.Fatal("主机指纹变化未被拒绝或泄露了口令", err)
 	}

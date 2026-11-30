@@ -22,20 +22,56 @@ const (
 	KindMongoDB  Kind = "mongodb"
 )
 
-var allKinds = [...]Kind{KindSSH, KindMySQL, KindPostgres, KindMSSQL, KindRedis, KindMongoDB}
+// kindRules lists what each kind permits. kindDefs is the single list of
+// supported kinds, so a new kind is one entry here rather than conditionals
+// scattered across the validators.
+type kindRules struct {
+	keyAuth          bool // private-key authentication is allowed
+	passwordOptional bool // an empty password is allowed (anonymous service)
+	usernameOptional bool
+	database         bool // a database name is allowed
+	fingerprint      bool // a host fingerprint is allowed
+	allowWrite       bool // the allow-write switch is allowed
+}
+
+var kindDefs = [...]struct {
+	kind  Kind
+	rules kindRules
+}{
+	{KindSSH, kindRules{keyAuth: true, fingerprint: true}},
+	{KindMySQL, kindRules{database: true, allowWrite: true}},
+	{KindPostgres, kindRules{database: true, allowWrite: true}},
+	{KindMSSQL, kindRules{database: true, allowWrite: true}},
+	{KindRedis, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true}},
+	{KindMongoDB, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true}},
+}
 
 // Valid reports whether k is one of the supported kinds.
 func (k Kind) Valid() bool {
-	for _, want := range allKinds {
-		if k == want {
-			return true
-		}
-	}
-	return false
+	_, ok := rulesFor(k)
+	return ok
 }
 
-// IsDatabase reports whether k is a database kind (every kind except SSH).
-func (k Kind) IsDatabase() bool { return k.Valid() && k != KindSSH }
+func rulesFor(k Kind) (kindRules, bool) {
+	for _, def := range kindDefs {
+		if def.kind == k {
+			return def.rules, true
+		}
+	}
+	return kindRules{}, false
+}
+
+func supportedKinds() string {
+	names := make([]string, len(kindDefs))
+	for i, def := range kindDefs {
+		names[i] = string(def.kind)
+	}
+	return strings.Join(names, "、")
+}
+
+func invalidKind(k Kind) error {
+	return fieldErr("kind", "必须是 %s 之一（得到 %q）", supportedKinds(), k)
+}
 
 // Auth is the closed set of authentication methods. SSH accepts both; database
 // kinds accept password only.
@@ -193,8 +229,9 @@ var fingerprintRE = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 func ValidFingerprint(value string) bool { return fingerprintRE.MatchString(value) }
 
 func validateConnection(spec ConnectionSpec) error {
-	if !spec.Kind.Valid() {
-		return fieldErr("kind", "必须是 ssh、mysql、postgres、mssql、redis、mongodb 之一（得到 %q）", spec.Kind)
+	rules, ok := rulesFor(spec.Kind)
+	if !ok {
+		return invalidKind(spec.Kind)
 	}
 	if err := validateHost(spec.Host); err != nil {
 		return err
@@ -202,29 +239,39 @@ func validateConnection(spec ConnectionSpec) error {
 	if spec.Port < 1 || spec.Port > 65535 {
 		return fieldErr("port", "必须在 1..65535 之间（得到 %d）", spec.Port)
 	}
-	if !spec.Auth.Valid() {
-		return fieldErr("auth", "必须是 password 或 key（得到 %q）", spec.Auth)
-	}
-	if spec.Kind != KindSSH && spec.Auth != AuthPassword {
-		return fieldErr("auth", "只有 SSH 连接支持私钥认证（%s 使用 %q）", spec.Kind, spec.Auth)
-	}
-	if err := validateUsername(spec.Kind, spec.Username); err != nil {
+	if err := validateAuth(spec.Kind, spec.Auth, rules); err != nil {
 		return err
 	}
-	if err := validateDatabase(spec.Kind, spec.Database); err != nil {
+	if err := validateUsername(rules, spec.Username); err != nil {
 		return err
 	}
-	if err := validateFingerprint(spec.Kind, spec.Fingerprint); err != nil {
+	if err := validateDatabase(spec.Kind, rules, spec.Database); err != nil {
 		return err
 	}
-	if spec.Kind == KindSSH && spec.AllowWrite {
-		return fieldErr("allow_write", "SSH 连接没有写操作开关")
+	if err := validateFingerprint(spec.Kind, rules, spec.Fingerprint); err != nil {
+		return err
+	}
+	if spec.AllowWrite && !rules.allowWrite {
+		return fieldErr("allow_write", "%s 连接没有写操作开关", spec.Kind)
 	}
 	if err := validateSource(spec.Source); err != nil {
 		return err
 	}
 	if spec.Revision < 0 {
 		return fieldErr("revision", "不能为负（得到 %d）", spec.Revision)
+	}
+	return nil
+}
+
+// validateAuth checks the closed authentication set and its pairing with the
+// kind. Connection validation and credential validation both call it, so the
+// rule and its wording exist once.
+func validateAuth(kind Kind, auth Auth, rules kindRules) error {
+	if !auth.Valid() {
+		return fieldErr("auth", "必须是 password 或 key（得到 %q）", auth)
+	}
+	if auth == AuthKey && !rules.keyAuth {
+		return fieldErr("auth", "只有 SSH 连接支持私钥认证（%s 使用 %q）", kind, auth)
 	}
 	return nil
 }
@@ -272,23 +319,23 @@ func validateHostname(host string) error {
 	return nil
 }
 
-func validateUsername(kind Kind, username string) error {
+func validateUsername(rules kindRules, username string) error {
 	if len(username) > maxUsername {
 		return fieldErr("username", "长度超过 %d（得到 %d）", maxUsername, len(username))
 	}
 	if strings.ContainsFunc(username, unicode.IsControl) {
 		return fieldErr("username", "包含控制字符")
 	}
-	if username == "" && kind != KindRedis && kind != KindMongoDB {
+	if username == "" && !rules.usernameOptional {
 		return fieldErr("username", "不能为空")
 	}
 	return nil
 }
 
-func validateDatabase(kind Kind, database string) error {
-	if kind == KindSSH {
+func validateDatabase(kind Kind, rules kindRules, database string) error {
+	if !rules.database {
 		if database != "" {
-			return fieldErr("database", "SSH 连接没有数据库名")
+			return fieldErr("database", "%s 连接没有数据库名", kind)
 		}
 		return nil
 	}
@@ -301,10 +348,10 @@ func validateDatabase(kind Kind, database string) error {
 	return nil
 }
 
-func validateFingerprint(kind Kind, fingerprint string) error {
-	if kind != KindSSH {
+func validateFingerprint(kind Kind, rules kindRules, fingerprint string) error {
+	if !rules.fingerprint {
 		if fingerprint != "" {
-			return fieldErr("fingerprint", "只有 SSH 连接有主机指纹")
+			return fieldErr("fingerprint", "%s 连接没有主机指纹", kind)
 		}
 		return nil
 	}

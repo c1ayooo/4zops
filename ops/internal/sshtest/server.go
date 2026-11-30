@@ -2,8 +2,8 @@
 // OS commands and accepts exactly one fixture user with a generated password,
 // an unencrypted key and an encrypted key.
 //
-// Adapted from the 4zreco project (snapshot of 2026-09-15), same author,
-// AGPL-3.0.
+// Adapted from the 4zreco project (snapshot of 2026-09-15, Apache-2.0), same
+// author; this repository is released with 4zrcin under AGPL-3.0.
 package sshtest
 
 import (

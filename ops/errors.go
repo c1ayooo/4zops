@@ -9,7 +9,7 @@ var (
 	// ErrInvalid is the parent of every validation failure. FieldError
 	// unwraps to it, so callers test errors.Is(err, ErrInvalid) instead of
 	// matching messages.
-	ErrInvalid = errors.New("ops: 连接不合法")
+	ErrInvalid = errors.New("ops: 连接或凭据不合法")
 	// ErrConflict means the revision a caller based an update on no longer
 	// matches the stored one: someone else changed the connection.
 	ErrConflict = errors.New("ops: 连接已被别人改过，请重新读取后再保存")

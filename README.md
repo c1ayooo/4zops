@@ -53,5 +53,5 @@ go test -race ./...   # 需要 C 工具链
 ## 许可
 
 本仓不带 LICENSE 文件，随 4zrcin 以 AGPL-3.0 发布。SSH 客户端、目录读取、密钥对生成与测试
-假服务搬自旧项目 4zreco（2026-09-15 快照），同一作者，AGPL-3.0；包注释与
-[docs/ops.md](docs/ops.md) 注明。
+假服务搬自旧项目 4zreco（2026-09-15 快照，Apache-2.0），同一作者；这些代码随本仓以 4zrcin 的
+AGPL-3.0 发布。包注释与 [docs/ops.md](docs/ops.md) 注明。

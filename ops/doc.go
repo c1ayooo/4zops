@@ -15,6 +15,7 @@
 //
 // The SSH probe/dial path, the bounded directory reader, the key pair
 // generator and the loopback test fixture were adapted from the 4zreco
-// project (snapshot of 2026-09-15), same author, AGPL-3.0. See docs/ops.md for
-// the capability range and known limits.
+// project (snapshot of 2026-09-15, Apache-2.0), same author; this repository
+// is released with 4zrcin under AGPL-3.0. See docs/ops.md for the capability
+// range and known limits.
 package ops
