@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -248,7 +249,10 @@ func readTerminalTask(path string) (probe.Task, error) {
 		_ = os.Remove(path)
 		return probe.Task{}, errors.New("SSH 终端任务票据过大")
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	// Windows synthesises a permission string for regular files; the 0600
+	// ticket contract is a POSIX property. The file is still deleted before
+	// use, and Windows nodes rely on the case directory ACL.
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		_ = os.Remove(path)
 		return probe.Task{}, errors.New("SSH 终端任务票据权限过宽")
 	}
