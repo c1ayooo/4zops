@@ -29,9 +29,22 @@ type fakeDriver struct {
 	browse  *BrowseResult
 	query   *BrowseResult
 	err     error
+	version string
 }
 
 func (f *fakeDriver) Kind() Kind { return f.kind }
+
+func (f *fakeDriver) Probe(_ context.Context, req DBRequest) (string, error) {
+	f.calls++
+	f.lastRequest = req
+	if f.err != nil {
+		return "", f.err
+	}
+	if f.version != "" {
+		return f.version, nil
+	}
+	return "fake-version", nil
+}
 
 func (f *fakeDriver) Databases(_ context.Context, req DBRequest) (*Catalog, error) {
 	f.calls++
@@ -306,6 +319,20 @@ func TestResolveDatabase(t *testing.T) {
 	}
 	if _, err := req.ResolveDatabase("a/b"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "database") {
 		t.Fatalf("非法库名未被点名拒绝: %v", err)
+	}
+}
+
+func TestProbeDatabaseDispatch(t *testing.T) {
+	req := dbRequest(t, KindMySQL)
+	f := resetFake(t, KindMySQL)
+	f.version = "8.4.0"
+	version, err := ProbeDatabase(context.Background(), req)
+	if err != nil || version != "8.4.0" || f.calls != 1 {
+		t.Fatalf("ProbeDatabase = %q, %v (calls=%d)", version, err, f.calls)
+	}
+	f.err = &ProbeError{Failure: ProbeFailureAuth, Err: errors.New("denied")}
+	if _, err := ProbeDatabase(context.Background(), req); !errors.As(err, new(*ProbeError)) {
+		t.Fatalf("探测错误没有保留分类: %v", err)
 	}
 }
 

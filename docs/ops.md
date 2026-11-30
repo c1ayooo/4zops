@@ -153,6 +153,21 @@ ops.RegisterDBDriver(postgres.Driver())
 写开关”的说明）、`ErrUnsupported`（该类型没有这个层级/操作）；字段错误仍是 `*FieldError`，
 unwrap 到 `ErrInvalid`。
 
+## 探测与节点执行体
+
+- `ProbeDatabase(ctx, DBRequest)` 取数据库版本（MySQL `SELECT VERSION()`、PostgreSQL
+  `SHOW server_version`、SQL Server `SELECT @@VERSION` 首行、Redis `INFO server`、MongoDB
+  `buildInfo`）。失败是 `*ProbeError`，`Failure` 为 auth/network/timeout/unsupported/failed，
+  节点执行体据此点名原因。
+- `extension/exec` 是节点侧执行体核心：`Task`（request_id、op、not_after、connection、
+  credential）与 `Receipt`（ok、fingerprint、trust、version、error{code,message}）。操作词表
+  目前只有 `probe`，后续操作扩这张表。SSH 探测先取指纹：无记录时 `trust=first_trust` 且不
+  发凭据；已有记录且匹配时再拨号验证认证，`trust=trusted`；指纹变化返回 `trust_changed`。
+- `extension/` 是引擎适配：贡献一个不在模型发现里的 `ops` 命令（`ops probe --task <file>`），
+  任务票据在运行前删除。隧道节点由启动器的指令循环直接调用 `extension/exec`。
+- `extension/drivers` 注册五种数据库驱动；协议库本身仍不 import 驱动。
+- 凭据只在任务票据/指令体与执行体内存里：票据 0600、一次性；回执不含凭据。
+
 ## 支持的数据库类型与认证方式
 
 | 类型 | 默认端口 | 认证 | 用户名 | 数据库名 |

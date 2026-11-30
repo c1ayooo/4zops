@@ -1,0 +1,147 @@
+// Package extension installs the ops node executor as one harness command.
+//
+// The command is the node's request/response entry point (`!ops probe --task
+// <file>`): the control plane writes a one-time task ticket into the case
+// directory (local/direct nodes) and the command reads and deletes it before
+// running. The tunnel path calls the same core from the launcher's directive
+// loop. The extension owns no resource: the credential lives in the task and
+// the executor's memory only.
+package extension
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"os"
+
+	"github.com/chainreactors/cyber/core/egress"
+	"github.com/chainreactors/cyber/core/extension"
+	coretool "github.com/chainreactors/cyber/core/tool"
+
+	"github.com/c1ayooo/4zops/extension/drivers"
+	"github.com/c1ayooo/4zops/extension/exec"
+	"github.com/c1ayooo/4zops/ops/proxydial"
+)
+
+// Config configures the extension. The node has no per-instance knob: the
+// egress endpoint is borrowed from the composition.
+type Config struct{}
+
+// Extension contributes the ops command.
+type Extension struct {
+	endpoint egress.Endpoint
+}
+
+// New builds the extension and installs the database drivers the executor
+// serves.
+func New(Config) *Extension {
+	drivers.Register()
+	return &Extension{}
+}
+
+// CommandName is the registered native command.
+const CommandName = "ops"
+
+func (e *Extension) Load(scope *extension.Scope) error {
+	endpoint, err := extension.Use[egress.Endpoint](scope)
+	if err != nil {
+		return err
+	}
+	e.endpoint = endpoint
+	return extension.Add(scope, coretool.Command{
+		Name:           CommandName,
+		Usage:          "Usage: ops probe --task <file>",
+		QuickReference: "ops probe --task <file>: run one operator ops task",
+		Run:            e.run,
+	})
+}
+
+func (e *Extension) Close(context.Context) error { return nil }
+
+func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any, error) {
+	args := execution.Args
+	if len(args) == 0 {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "用法：ops probe --task <file>"},
+		})
+		return nil, nil
+	}
+	if args[0] != string(exec.OpProbe) {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			Error: &exec.ReceiptError{Code: exec.CodeUnsupportedOp, Message: "用法：ops probe --task <file>"},
+		})
+		return nil, nil
+	}
+	fs := flag.NewFlagSet(CommandName, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	taskPath := fs.String("task", "", "任务文件路径（0600，一次性）")
+	if err := fs.Parse(args[1:]); err != nil || *taskPath == "" || fs.NArg() > 0 {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "用法：ops probe --task <file>"},
+		})
+		return nil, nil
+	}
+	info, err := os.Stat(*taskPath)
+	if err != nil {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件无法读取"},
+		})
+		return nil, nil
+	}
+	if info.Size() > 1<<20 {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件过大"},
+		})
+		return nil, nil
+	}
+	raw, err := os.ReadFile(*taskPath)
+	// A task file is a one-time ticket: gone before anything runs, so a retry
+	// cannot replay an operation that may have executed.
+	_ = os.Remove(*taskPath)
+	if err != nil {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件无法读取"},
+		})
+		return nil, nil
+	}
+	var task exec.Task
+	if err := json.Unmarshal(raw, &task); err != nil {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件不是合法 JSON"},
+		})
+		return nil, nil
+	}
+	dialer, err := proxydial.New(e.proxyURL())
+	if err != nil {
+		writeReceipt(execution.Stdout, exec.Receipt{
+			RequestID: task.RequestID,
+			Op:        task.Op,
+			Error:     &exec.ReceiptError{Code: exec.CodeNetwork, Message: "节点出网代理不可用：" + err.Error()},
+		})
+		return nil, nil
+	}
+	writeReceipt(execution.Stdout, exec.Run(ctx, task, dialer))
+	return nil, nil
+}
+
+func (e *Extension) proxyURL() string {
+	if e == nil || e.endpoint == nil {
+		return ""
+	}
+	return e.endpoint.ProxyURL()
+}
+
+func writeReceipt(w io.Writer, receipt exec.Receipt) {
+	if w == nil {
+		return
+	}
+	if err := json.NewEncoder(w).Encode(receipt); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+		// The receipt is the only answer; a broken pipe means nobody can read
+		// it. Nothing here can repair that.
+		return
+	}
+}
+
+var _ extension.Extension = (*Extension)(nil)

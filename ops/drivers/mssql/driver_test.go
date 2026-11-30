@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zops/ops"
+	mssqldrv "github.com/microsoft/go-mssqldb"
 )
 
 type recordingDialer struct {
@@ -141,5 +142,15 @@ func TestQueriesQuoteOnlyValidatedIdentifiers(t *testing.T) {
 	}
 	if got := browseQuery("", "users", 10, 0); !strings.Contains(got, "[users]") {
 		t.Fatalf("无 schema 浏览查询不对: %q", got)
+	}
+}
+
+func TestProbeErrorClassification(t *testing.T) {
+	var probeErr *ops.ProbeError
+	if err := mssqlProbeError(mssqldrv.Error{Number: 18456}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureAuth {
+		t.Fatalf("认证失败没有分类: %v", err)
+	}
+	if err := mssqlProbeError(&net.OpError{Op: "dial", Err: errors.New("refused")}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureNetwork {
+		t.Fatalf("网络失败没有分类: %v", err)
 	}
 }

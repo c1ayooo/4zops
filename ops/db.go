@@ -123,6 +123,7 @@ func (r DBRequest) ConnectionTo(database string) (Connection, error) {
 // points; call a driver directly only with the same validation.
 type DBDriver interface {
 	Kind() Kind
+	Probe(ctx context.Context, req DBRequest) (string, error)
 	Databases(ctx context.Context, req DBRequest) (*Catalog, error)
 	Tables(ctx context.Context, req DBRequest, database, schema string) (*Catalog, error)
 	Columns(ctx context.Context, req DBRequest, database, schema, table string) (*Catalog, error)
@@ -349,6 +350,22 @@ func appendNote(note, extra string) string {
 		return extra
 	}
 	return note + "；" + extra
+}
+
+// ProbeDatabase asks one database for its server version. It is the node
+// executor's first request/response operation; failures carry a ProbeFailure
+// so the receipt can name the reason.
+func ProbeDatabase(ctx context.Context, req DBRequest) (string, error) {
+	if err := req.Validate(); err != nil {
+		return "", err
+	}
+	driver, err := dbDriverFor(req.Connection.Kind())
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := dbContext(ctx)
+	defer cancel()
+	return driver.Probe(ctx, req)
 }
 
 // Databases lists the databases visible to the connection. Redis reports its

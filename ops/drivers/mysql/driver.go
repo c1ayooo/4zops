@@ -9,6 +9,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -61,6 +62,36 @@ func open(c ops.Connection, cred ops.Credential, dialer ops.Dialer) (*sql.DB, er
 		return nil, fmt.Errorf("mysql 连接配置无效: %w", err)
 	}
 	return sql.OpenDB(connector), nil
+}
+
+func (driver) Probe(ctx context.Context, req ops.DBRequest) (string, error) {
+	db, err := open(req.Connection, req.Credential, req.Dialer)
+	if err != nil {
+		return "", &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var version string
+	if err := db.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version); err != nil {
+		return "", mysqlProbeError(err)
+	}
+	return version, nil
+}
+
+func mysqlProbeError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureTimeout, Err: err}
+	}
+	var mysqlErr *mysqldrv.MySQLError
+	if errors.As(err, &mysqlErr) {
+		switch mysqlErr.Number {
+		case 1045, 1044, 1142, 1049:
+			return &ops.ProbeError{Failure: ops.ProbeFailureAuth, Err: err}
+		default:
+			return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
+		}
+	}
+	return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
 }
 
 func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, error) {

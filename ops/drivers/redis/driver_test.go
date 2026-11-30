@@ -118,3 +118,20 @@ func TestDriverKind(t *testing.T) {
 		t.Fatal("驱动类型不对")
 	}
 }
+
+func TestRedisVersion(t *testing.T) {
+	info := "# Server\r\nredis_version:7.4.1\r\nredis_mode:standalone\r\n"
+	if got := redisVersion(info); got != "7.4.1" {
+		t.Fatalf("redisVersion = %q", got)
+	}
+	if got := redisVersion("# Server\r\n"); got != "" {
+		t.Fatalf("缺版本时返回了 %q", got)
+	}
+}
+
+func TestProbeErrorClassification(t *testing.T) {
+	var probeErr *ops.ProbeError
+	if err := redisProbeError(&net.OpError{Op: "dial", Err: errors.New("refused")}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureNetwork {
+		t.Fatalf("网络失败没有分类: %v", err)
+	}
+}

@@ -38,6 +38,41 @@ var (
 	ErrUnsupported = errors.New("ops: 该连接类型不支持这个操作")
 )
 
+// ProbeFailure classifies why a database probe failed, so the node executor
+// can name the reason without matching driver error text.
+type ProbeFailure string
+
+const (
+	ProbeFailureAuth        ProbeFailure = "auth"
+	ProbeFailureNetwork     ProbeFailure = "network"
+	ProbeFailureTimeout     ProbeFailure = "timeout"
+	ProbeFailureUnsupported ProbeFailure = "unsupported"
+	ProbeFailureFailed      ProbeFailure = "failed"
+)
+
+// ProbeError wraps a database probe failure with its classification.
+type ProbeError struct {
+	Failure ProbeFailure
+	Err     error
+}
+
+func (e *ProbeError) Error() string {
+	if e == nil {
+		return "ops: 数据库探测失败"
+	}
+	if e.Err == nil {
+		return "ops: 数据库探测失败（" + string(e.Failure) + "）"
+	}
+	return "ops: 数据库探测失败（" + string(e.Failure) + "）：" + e.Err.Error()
+}
+
+func (e *ProbeError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // FieldError names the input field that failed validation and why.
 type FieldError struct {
 	Field  string

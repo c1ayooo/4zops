@@ -10,6 +10,7 @@ package mongodb
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -50,6 +51,44 @@ func clientFor(c ops.Connection, cred ops.Credential, dialer ops.Dialer) (*mongo
 		opts = opts.SetDialer(dialer)
 	}
 	return mongo.Connect(context.Background(), opts)
+}
+
+func (driver) Probe(ctx context.Context, req ops.DBRequest) (string, error) {
+	client, err := clientFor(req.Connection, req.Credential, req.Dialer)
+	if err != nil {
+		return "", &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	}
+	defer client.Disconnect(context.Background())
+	var info bson.M
+	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&info); err != nil {
+		return "", mongoProbeError(err)
+	}
+	version, _ := info["version"].(string)
+	if version == "" {
+		return "", &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: errors.New("buildInfo 没有 version")}
+	}
+	return "mongodb " + version, nil
+}
+
+func mongoProbeError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || mongo.IsTimeout(err) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureTimeout, Err: err}
+	}
+	var commandErr mongo.CommandError
+	if errors.As(err, &commandErr) {
+		if commandErr.Code == 13 || commandErr.Code == 18 {
+			return &ops.ProbeError{Failure: ops.ProbeFailureAuth, Err: err}
+		}
+		return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
+	}
+	if mongo.IsNetworkError(err) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	}
+	return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
 }
 
 func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, error) {

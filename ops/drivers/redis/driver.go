@@ -8,7 +8,9 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +59,44 @@ func resolveDB(c ops.Connection, target string) (int, error) {
 		return 0, fmt.Errorf("redis 数据库编号无效: %w", err)
 	}
 	return db, nil
+}
+
+func (driver) Probe(ctx context.Context, req ops.DBRequest) (string, error) {
+	client := clientFor(req.Connection, req.Credential, req.Dialer, 0)
+	defer client.Close()
+	info, err := client.Info(ctx, "server").Result()
+	if err != nil {
+		return "", redisProbeError(err)
+	}
+	version := redisVersion(info)
+	if version == "" {
+		return "", &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: errors.New("INFO server 没有 redis_version")}
+	}
+	return "redis " + version, nil
+}
+
+func redisVersion(info string) string {
+	for _, line := range strings.Split(info, "\n") {
+		line = strings.TrimSpace(line)
+		if value, ok := strings.CutPrefix(line, "redis_version:"); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func redisProbeError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureTimeout, Err: err}
+	}
+	if redisdrv.IsAuthError(err) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureAuth, Err: err}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	}
+	return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
 }
 
 func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, error) {

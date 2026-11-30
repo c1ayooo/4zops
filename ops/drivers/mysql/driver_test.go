@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zops/ops"
+	mysqldrv "github.com/go-sql-driver/mysql"
 )
 
 type recordingDialer struct {
@@ -129,5 +130,15 @@ func TestOpenWithoutDialerBuildsHandle(t *testing.T) {
 func TestDriverKind(t *testing.T) {
 	if Driver().Kind() != ops.KindMySQL {
 		t.Fatal("驱动类型不对")
+	}
+}
+
+func TestProbeErrorClassification(t *testing.T) {
+	var probeErr *ops.ProbeError
+	if err := mysqlProbeError(&mysqldrv.MySQLError{Number: 1045}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureAuth {
+		t.Fatalf("认证失败没有分类: %v", err)
+	}
+	if err := mysqlProbeError(&net.OpError{Op: "dial", Err: errors.New("refused")}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureNetwork {
+		t.Fatalf("网络失败没有分类: %v", err)
 	}
 }

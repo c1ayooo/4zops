@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/c1ayooo/4zops/ops"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type recordingDialer struct {
@@ -155,5 +156,15 @@ func TestQueriesQuoteOnlyValidatedIdentifiers(t *testing.T) {
 	}
 	if !strings.Contains(browseQuery("public", "users", 10, 0), `"public"."users"`) {
 		t.Fatalf("带 schema 的浏览没有加引号: %q", browseQuery("public", "users", 10, 0))
+	}
+}
+
+func TestProbeErrorClassification(t *testing.T) {
+	var probeErr *ops.ProbeError
+	if err := postgresProbeError(&pgconn.PgError{Code: "28P01"}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureAuth {
+		t.Fatalf("认证失败没有分类: %v", err)
+	}
+	if err := postgresProbeError(&net.OpError{Op: "dial", Err: errors.New("refused")}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureNetwork {
+		t.Fatalf("网络失败没有分类: %v", err)
 	}
 }

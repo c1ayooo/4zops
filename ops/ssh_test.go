@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/c1ayooo/4zops/ops/internal/sshtest"
+	"github.com/c1ayooo/4zops/internal/sshtest"
 )
 
 // testDialer is the plain direct dialer the fixtures need; the library itself

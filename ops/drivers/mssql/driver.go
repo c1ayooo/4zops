@@ -9,6 +9,7 @@ package mssql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -101,6 +102,43 @@ func withHandle(ctx context.Context, req ops.DBRequest, database string, run fun
 		return err
 	}
 	return nil
+}
+
+func (driver) Probe(ctx context.Context, req ops.DBRequest) (string, error) {
+	db, err := open(req.Connection, req.Credential, req.Dialer)
+	if err != nil {
+		return "", &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var version string
+	if err := db.QueryRowContext(ctx, "SELECT @@VERSION").Scan(&version); err != nil {
+		return "", mssqlProbeError(err)
+	}
+	if line, _, ok := strings.Cut(version, "\n"); ok {
+		version = line
+	}
+	return strings.TrimSpace(version), nil
+}
+
+func mssqlProbeError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureTimeout, Err: err}
+	}
+	var numbered interface{ SQLErrorNumber() int32 }
+	if errors.As(err, &numbered) {
+		switch numbered.SQLErrorNumber() {
+		case 18452, 18456:
+			return &ops.ProbeError{Failure: ops.ProbeFailureAuth, Err: err}
+		default:
+			return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
+		}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	}
+	return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
 }
 
 func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, error) {

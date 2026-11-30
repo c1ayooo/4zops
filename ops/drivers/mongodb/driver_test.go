@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
 
 	"github.com/c1ayooo/4zops/ops"
 )
@@ -87,5 +88,15 @@ func TestBsonToString(t *testing.T) {
 func TestDriverKind(t *testing.T) {
 	if Driver().Kind() != ops.KindMongoDB {
 		t.Fatal("驱动类型不对")
+	}
+}
+
+func TestProbeErrorClassification(t *testing.T) {
+	var probeErr *ops.ProbeError
+	if err := mongoProbeError(mongo.CommandError{Code: 18, Message: "auth"}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureAuth {
+		t.Fatalf("认证失败没有分类: %v", err)
+	}
+	if err := mongoProbeError(&net.OpError{Op: "dial", Err: errors.New("refused")}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureNetwork {
+		t.Fatalf("网络失败没有分类: %v", err)
 	}
 }

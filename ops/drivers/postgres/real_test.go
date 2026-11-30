@@ -129,8 +129,19 @@ func TestRealPostgres(t *testing.T) {
 	if err := setup.QueryRowContext(ctx, "SELECT COUNT(*) FROM public."+table).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("写语句被执行了（行数 %d, %v）", count, err)
 	}
-	t.Logf("PostgreSQL 真库：databases=%d tables=%d columns=%d browse=%d rows query=%s",
-		len(databases.Items), len(tables.Items), len(columns.Items), len(browse.Rows), query.Rows[0][0])
+	version, err := ops.ProbeDatabase(ctx, req)
+	if err != nil || version == "" {
+		t.Fatalf("探测版本失败: %q %v", version, err)
+	}
+	bad := req
+	bad.Credential = ops.Credential{Password: "definitely-wrong"}
+	_, err = ops.ProbeDatabase(ctx, bad)
+	var probeErr *ops.ProbeError
+	if !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureAuth {
+		t.Fatalf("错口令没有分类为认证失败: %v", err)
+	}
+	t.Logf("PostgreSQL 真库：version=%s databases=%d tables=%d columns=%d browse=%d rows query=%s",
+		version, len(databases.Items), len(tables.Items), len(columns.Items), len(browse.Rows), query.Rows[0][0])
 }
 
 func hasCatalogItem(items []ops.CatalogItem, name string) bool {

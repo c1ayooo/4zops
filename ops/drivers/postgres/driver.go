@@ -10,6 +10,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/c1ayooo/4zops/ops"
 	"github.com/c1ayooo/4zops/ops/internal/dbutil"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -60,6 +62,38 @@ func open(c ops.Connection, cred ops.Credential, dialer ops.Dialer) (*sql.DB, er
 		return nil, err
 	}
 	return stdlib.OpenDB(*cfg), nil
+}
+
+func (driver) Probe(ctx context.Context, req ops.DBRequest) (string, error) {
+	db, err := open(req.Connection, req.Credential, req.Dialer)
+	if err != nil {
+		return "", &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var version string
+	if err := db.QueryRowContext(ctx, "SHOW server_version").Scan(&version); err != nil {
+		return "", postgresProbeError(err)
+	}
+	return version, nil
+}
+
+func postgresProbeError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureTimeout, Err: err}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		if strings.HasPrefix(pgErr.Code, "28") {
+			return &ops.ProbeError{Failure: ops.ProbeFailureAuth, Err: err}
+		}
+		return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	}
+	return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
 }
 
 func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, error) {
