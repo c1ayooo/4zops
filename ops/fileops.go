@@ -24,15 +24,6 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// SFTP v3 status codes from draft-ietf-secsh-filexfer-02. pkg/sftp exposes
-// them as unexported fxerr values; matching the numeric code keeps this
-// classification independent of that type.
-const (
-	sftpNoSuchFile  = 2
-	sftpPermission  = 3
-	sftpUnsupported = 8
-)
-
 // FileFailure classifies a file operation failure so the node executor can
 // name the reason without matching SFTP error text.
 type FileFailure string
@@ -275,7 +266,7 @@ func withFileClient(ctx context.Context, client *ssh.Client, fn func(*sftp.Clien
 
 func isNotExist(err error) bool {
 	var status *sftp.StatusError
-	if errors.As(err, &status) && status.Code == sftpNoSuchFile {
+	if errors.As(err, &status) && status.FxCode() == sftp.ErrSSHFxNoSuchFile {
 		return true
 	}
 	return errors.Is(err, os.ErrNotExist)
@@ -294,12 +285,12 @@ func wrapFileError(err error) error {
 	}
 	var status *sftp.StatusError
 	if errors.As(err, &status) {
-		switch status.Code {
-		case sftpNoSuchFile:
+		switch status.FxCode() {
+		case sftp.ErrSSHFxNoSuchFile:
 			return &FileError{Failure: FileFailureNotFound, Err: err}
-		case sftpPermission:
+		case sftp.ErrSSHFxPermissionDenied:
 			return &FileError{Failure: FileFailurePermission, Err: err}
-		case sftpUnsupported:
+		case sftp.ErrSSHFxOpUnsupported:
 			return &FileError{Failure: FileFailureUnsupported, Err: err}
 		}
 	}

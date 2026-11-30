@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -89,6 +90,20 @@ func TestFileOperationsRoundTrip(t *testing.T) {
 	if err := RemovePath(ctx, client, "/ops07/renamed"); err != nil {
 		t.Fatal(err)
 	}
+	fileClient, err := sftp.NewClient(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := fileClient.Create("/ops07/file.txt")
+	if err != nil {
+		fileClient.Close()
+		t.Fatal(err)
+	}
+	_ = handle.Close()
+	_ = fileClient.Close()
+	if err := RemovePath(ctx, client, "/ops07/file.txt"); err != nil {
+		t.Fatalf("删除文件失败: %v", err)
+	}
 	if err := RemovePath(ctx, client, "/ops07/renamed"); err == nil {
 		t.Fatal("删除不存在的目录没有被拒绝")
 	} else {
@@ -141,6 +156,26 @@ func TestFileListTruncatesLargeDirectory(t *testing.T) {
 	}
 	if listing.Entries[0].Mode == "" {
 		t.Fatalf("目录项没有权限: %+v", listing.Entries[0])
+	}
+}
+
+func TestFileErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want FileFailure
+	}{
+		{&sftp.StatusError{Code: 2}, FileFailureNotFound},
+		{&sftp.StatusError{Code: 3}, FileFailurePermission},
+		{&sftp.StatusError{Code: 8}, FileFailureUnsupported},
+		{&sftp.StatusError{Code: 4}, FileFailureFailed},
+		{os.ErrPermission, FileFailurePermission},
+		{context.DeadlineExceeded, FileFailureTimeout},
+		{errors.New("peer vanished"), FileFailureFailed},
+	} {
+		var fileErr *FileError
+		if err := wrapFileError(tc.err); !errors.As(err, &fileErr) || fileErr.Failure != tc.want {
+			t.Fatalf("wrapFileError(%v) = %v, want %s", tc.err, err, tc.want)
+		}
 	}
 }
 
