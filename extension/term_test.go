@@ -111,12 +111,16 @@ func TestSSHTerminalOpenerCarriesInputOutputResize(t *testing.T) {
 }
 
 func TestSSHTerminalOpenerRefusesOverLimit(t *testing.T) {
+	fixture := sshtest.Start(t)
 	extension, _ := terminalExtension(t)
-	extension.termActive = MaxSSHTerminals
+	task := terminalTask(t, fixture)
+	path := writeTerminalTicket(t, task)
+	target := net.JoinHostPort(task.Connection.Host, strconv.Itoa(task.Connection.Port))
+	extension.termActive = map[string]int{target: MaxSSHTerminals}
 	_, err := extension.TerminalOpener()(context.Background(), runtimeproc.OpenSpec{
-		Kind: "ssh", Name: "over-limit", Args: []string{"unused"},
+		Kind: "ssh", Name: "over-limit", Args: []string{path},
 	})
-	if err == nil || !strings.Contains(err.Error(), "上限") {
+	if err == nil || !strings.Contains(err.Error(), "忙") || !strings.Contains(err.Error(), target) {
 		t.Fatalf("超限没有如实回答忙: %v", err)
 	}
 }

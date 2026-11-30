@@ -47,24 +47,25 @@ func (e *Extension) TerminalOpener() runtimeproc.OpenFunc {
 		if !ok {
 			return runtimeproc.OpenResult{}, errors.New("节点进程注册表不支持启动会话")
 		}
-		if !e.acquireTerminal() {
-			return runtimeproc.OpenResult{}, fmt.Errorf("SSH 终端会话已达上限（%d），请稍后再试", MaxSSHTerminals)
-		}
-		release := e.releaseTerminal
-		fail := func(err error) (runtimeproc.OpenResult, error) {
-			release()
-			return runtimeproc.OpenResult{}, err
-		}
 		if len(spec.Args) != 1 || spec.Args[0] == "" {
-			return fail(errors.New("SSH 终端任务票据缺失"))
+			return runtimeproc.OpenResult{}, errors.New("SSH 终端任务票据缺失")
 		}
 		task, err := readTerminalTask(spec.Args[0])
 		if err != nil {
-			return fail(err)
+			return runtimeproc.OpenResult{}, err
 		}
 		connection, err := ops.NewConnection(task.Connection)
 		if err != nil {
-			return fail(err)
+			return runtimeproc.OpenResult{}, err
+		}
+		target := connection.Address()
+		if !e.acquireTerminal(target) {
+			return runtimeproc.OpenResult{}, fmt.Errorf("SSH 终端忙：目标 %s 的并发会话已达上限（每目标 %d，每节点 %d），请稍后再试", target, MaxSSHTerminals, MaxSSHTerminalsPerNode)
+		}
+		release := func() { e.releaseTerminal(target) }
+		fail := func(err error) (runtimeproc.OpenResult, error) {
+			release()
+			return runtimeproc.OpenResult{}, err
 		}
 		credential := ops.Credential{
 			Password: task.Credential.Password, PrivateKey: task.Credential.PrivateKey,
@@ -83,38 +84,33 @@ func (e *Extension) TerminalOpener() runtimeproc.OpenFunc {
 			client.Close()
 			return fail(err)
 		}
+		failSession := func(err error) (runtimeproc.OpenResult, error) {
+			_ = session.Close()
+			_ = client.Close()
+			return fail(err)
+		}
 		modes := ssh.TerminalModes{
 			ssh.ECHO:          1,
 			ssh.TTY_OP_ISPEED: 14400,
 			ssh.TTY_OP_OSPEED: 14400,
 		}
 		if err := session.RequestPty("xterm-256color", spec.Rows, spec.Cols, modes); err != nil {
-			_ = session.Close()
-			_ = client.Close()
-			return fail(err)
+			return failSession(err)
 		}
 		stdin, err := session.StdinPipe()
 		if err != nil {
-			_ = session.Close()
-			_ = client.Close()
-			return fail(err)
+			return failSession(err)
 		}
 		stdout, err := session.StdoutPipe()
 		if err != nil {
-			_ = session.Close()
-			_ = client.Close()
-			return fail(err)
+			return failSession(err)
 		}
 		stderr, err := session.StderrPipe()
 		if err != nil {
-			_ = session.Close()
-			_ = client.Close()
-			return fail(err)
+			return failSession(err)
 		}
 		if err := session.Shell(); err != nil {
-			_ = session.Close()
-			_ = client.Close()
-			return fail(err)
+			return failSession(err)
 		}
 
 		output, outputWriter := io.Pipe()
@@ -222,20 +218,30 @@ func (w activityWriter) Write(data []byte) (int, error) {
 
 func (w activityWriter) Close() error { return w.writer.Close() }
 
-func (e *Extension) acquireTerminal() bool {
+func (e *Extension) acquireTerminal(target string) bool {
 	e.termMu.Lock()
 	defer e.termMu.Unlock()
-	if e.termActive >= MaxSSHTerminals {
+	if e.termActive == nil {
+		e.termActive = make(map[string]int)
+	}
+	if e.termActive[target] >= MaxSSHTerminals || e.termTotal >= MaxSSHTerminalsPerNode {
 		return false
 	}
-	e.termActive++
+	e.termActive[target]++
+	e.termTotal++
 	return true
 }
 
-func (e *Extension) releaseTerminal() {
+func (e *Extension) releaseTerminal(target string) {
 	e.termMu.Lock()
-	if e.termActive > 0 {
-		e.termActive--
+	if e.termActive[target] > 0 {
+		e.termActive[target]--
+		if e.termActive[target] == 0 {
+			delete(e.termActive, target)
+		}
+	}
+	if e.termTotal > 0 {
+		e.termTotal--
 	}
 	e.termMu.Unlock()
 }

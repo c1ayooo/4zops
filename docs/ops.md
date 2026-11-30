@@ -201,7 +201,7 @@ ops.RegisterDBDriver(postgres.Driver())
 
 ## SSH 终端交互流
 
-- 控制面把连接与密封凭据写成 case 目录的一次性任务票据（0600），然后经引擎的 PTY 桥以
+- 控制面把连接与解封后的凭据写成 case 目录的一次性任务票据（0600），然后经引擎的 PTY 桥以
   `kind=ssh`、`Name=ops-terminal-<连接id>`、`Singleton=true` 打开；票据路径是唯一的 Open 参数。
   节点执行体（`extension/term.go`）读后即删，用 `ops.Dial` 完成主机指纹核对、认证和 PTY 请求，
   把 SSH 通道包装成引擎的 `extern` 会话源：输入写 stdin，stdout/stderr 合并为输出，resize 映射
@@ -209,12 +209,14 @@ ops.RegisterDBDriver(postgres.Driver())
   字节流。
 - 重附着由 `Singleton` + 同一个 name 完成：浏览器断开会话流时控制面保留 AOP 流，节点会话仍
   活着；再次打开同名会话直接 attach，输出从引擎的会话缓冲回放。会话在节点侧有上限
-  `MaxSSHTerminals=8`，超限回「SSH 终端会话已达上限」，不排队、不踢旧会话；空闲
+  （每目标 `MaxSSHTerminals=4`，每节点 `MaxSSHTerminalsPerNode=16`），超限回「SSH 终端忙」，不排队、不踢旧会话；空闲
   `SSHTerminalIdle=30m` 由 `Live` 关闭。
 - 命令记账在控制面按回车切分：`ops_ssh_command` 写命令原文（截断）与自上次回车以来的输出
   字节数，不写输出正文。终端打开/附着/断开/关闭各有动作。
 - 会话源不依赖本地伪终端（`ShapeExtern`），Windows 节点只需能编译并出站 SSH；ConPTY/WinPTY
   只与本地 shell 类会话有关。真实 Windows 节点运行时仍待验收（V4）。
+- 终端需要节点的 AOP 终端端点；本地/直连 AOP 节点可用，隧道节点目前没有终端端点，接口会
+  如实回答「节点没有 AOP 终端端点」，不假装建立会话。
 
 ## 支持的数据库类型与认证方式
 

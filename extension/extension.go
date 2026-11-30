@@ -38,15 +38,17 @@ type Extension struct {
 	sessions procbus.Sessions
 
 	termMu     sync.Mutex
-	termActive int
+	termActive map[string]int
+	termTotal  int
 	termIdle   time.Duration
 	termLive   time.Duration
 }
 
 const (
-	// MaxSSHTerminals bounds SSH terminal sessions on one node. The limit is
-	// per node, not per project: one node's PTY registry serves every project.
-	MaxSSHTerminals = 8
+	// MaxSSHTerminals bounds concurrent SSH terminal sessions to one target.
+	// MaxSSHTerminalsPerNode bounds the node's total regardless of targets.
+	MaxSSHTerminals        = 4
+	MaxSSHTerminalsPerNode = 16
 	// SSHTerminalIdle is how long a session may have no input or output before
 	// the node closes it. It is reported as a normal close, not retried.
 	SSHTerminalIdle = 30 * time.Minute
