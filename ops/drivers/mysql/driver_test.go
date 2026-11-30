@@ -145,3 +145,72 @@ func TestProbeErrorClassification(t *testing.T) {
 		t.Fatalf("未知错误被误报为网络失败: %v", err)
 	}
 }
+
+func TestClassifyExecSeparatesReadsAndWrites(t *testing.T) {
+	for _, sql := range []string{"SELECT 1", "SHOW TABLES", "WITH x AS (SELECT 1) SELECT * FROM x"} {
+		readOnly, _, err := classifyExec(sql)
+		if err != nil || !readOnly {
+			t.Fatalf("classifyExec(%q) = readOnly=%v, %v", sql, readOnly, err)
+		}
+	}
+	for _, sql := range []string{"INSERT INTO t VALUES(1)", "SET autocommit=0", "SELECT 1 FOR UPDATE", "SELECT * FROM t INTO OUTFILE '/tmp/x'"} {
+		readOnly, _, err := classifyExec(sql)
+		if err != nil || readOnly {
+			t.Fatalf("classifyExec(%q) = readOnly=%v, %v", sql, readOnly, err)
+		}
+	}
+	for _, sql := range []string{"", "SELECT 1; DROP TABLE t"} {
+		if _, _, err := classifyExec(sql); !errors.Is(err, ops.ErrInvalid) {
+			t.Fatalf("classifyExec(%q) 没有当成非法输入: %v", sql, err)
+		}
+	}
+}
+
+func TestExecuteWriteNeedsTheSwitch(t *testing.T) {
+	connection := testConnection(t)
+	req := ops.DBRequest{Connection: connection, Credential: ops.Credential{Password: "secret"}}
+	_, err := Driver().Execute(context.Background(), req, "INSERT INTO t VALUES(1)")
+	if !errors.Is(err, ops.ErrReadOnly) {
+		t.Fatalf("写开关关闭时写语句被执行: %v", err)
+	}
+}
+
+func TestExecuteWriteUsesTheDialerAfterTheSwitch(t *testing.T) {
+	spec := testConnection(t).Spec()
+	spec.AllowWrite = true
+	connection, err := ops.NewConnection(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &recordingDialer{err: errors.New("stop")}
+	_, err = Driver().Execute(context.Background(), ops.DBRequest{
+		Connection: connection, Credential: ops.Credential{Password: "secret"}, Dialer: dialer,
+	}, "INSERT INTO t VALUES(1)")
+	var queryErr *ops.QueryError
+	if !errors.As(err, &queryErr) {
+		t.Fatalf("写路径失败没有分类: %v", err)
+	}
+	if dialer.addr != connection.Address() {
+		t.Fatalf("写路径没有拨到目标: %q", dialer.addr)
+	}
+}
+
+func TestQueryErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want ops.QueryFailure
+	}{
+		{&mysqldrv.MySQLError{Number: 1049}, ops.QueryFailureDatabase},
+		{&mysqldrv.MySQLError{Number: 1044}, ops.QueryFailurePermission},
+		{&mysqldrv.MySQLError{Number: 1142}, ops.QueryFailurePermission},
+		{&mysqldrv.MySQLError{Number: 1064}, ops.QueryFailureSyntax},
+		{&mysqldrv.MySQLError{Number: 1205}, ops.QueryFailureTimeout},
+		{&net.OpError{Op: "read", Err: errors.New("reset")}, ops.QueryFailureNetwork},
+		{errors.New("server said no"), ops.QueryFailureFailed},
+	} {
+		var queryErr *ops.QueryError
+		if err := mysqlQueryError(tc.err); !errors.As(err, &queryErr) || queryErr.Failure != tc.want {
+			t.Fatalf("mysqlQueryError(%v) = %v, want %s", tc.err, err, tc.want)
+		}
+	}
+}

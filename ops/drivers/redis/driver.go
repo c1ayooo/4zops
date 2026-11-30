@@ -126,6 +126,10 @@ func (driver) ReadOnlyQuery(_ context.Context, _ ops.DBRequest, _ string) (*ops.
 	return nil, fmt.Errorf("%w: Redis 不支持 SQL 查询，请按键浏览", ops.ErrUnsupported)
 }
 
+func (driver) Execute(_ context.Context, _ ops.DBRequest, _ string) (*ops.QueryResult, error) {
+	return nil, fmt.Errorf("%w: Redis 不支持 SQL 查询，请按键浏览", ops.ErrUnsupported)
+}
+
 func (driver) Browse(ctx context.Context, req ops.DBRequest, target ops.BrowseTarget, limit, offset int) (*ops.BrowseResult, error) {
 	if err := target.Validate(ops.KindRedis); err != nil {
 		return nil, err

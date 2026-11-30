@@ -1,6 +1,6 @@
 // Package extension installs the ops node executor as one harness command.
 //
-// The command is the node's request/response entry point (`!ops probe --task
+// The command is the node's request/response entry point (`!ops <op> --task
 // <file>`): the control plane writes a one-time task ticket into the case
 // directory (local/direct nodes) and the command reads and deletes it before
 // running. The tunnel path calls the same core from the launcher's directive
@@ -18,7 +18,6 @@ import (
 
 	"github.com/chainreactors/cyber/core/egress"
 	"github.com/chainreactors/cyber/core/extension"
-	procbus "github.com/chainreactors/cyber/core/proc"
 	coretool "github.com/chainreactors/cyber/core/tool"
 
 	"github.com/c1ayooo/4zops/ops/drivers"
@@ -33,7 +32,6 @@ type Config struct{}
 // Extension contributes the ops command.
 type Extension struct {
 	endpoint egress.Endpoint
-	sessions procbus.Sessions
 }
 
 // New builds the extension and installs the database drivers the executor
@@ -51,16 +49,11 @@ func (e *Extension) Load(scope *extension.Scope) error {
 	if err != nil {
 		return err
 	}
-	sessions, err := extension.Use[procbus.Sessions](scope)
-	if err != nil {
-		return err
-	}
 	e.endpoint = endpoint
-	e.sessions = sessions
 	return extension.Add(scope, coretool.Command{
 		Name:           CommandName,
-		Usage:          "Usage: ops probe --task <file>",
-		QuickReference: "ops probe --task <file>: run one operator ops task",
+		Usage:          "Usage: ops <probe|catalog|browse|query> --task <file>",
+		QuickReference: "ops <op> --task <file>: run one operator ops task",
 		Run:            e.run,
 	})
 }
@@ -68,28 +61,27 @@ func (e *Extension) Load(scope *extension.Scope) error {
 func (e *Extension) Close(context.Context) error { return nil }
 
 func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any, error) {
-	// Only the console's dedicated control session may drive the executor. The
-	// model's bash session shares the command registry but not this title, so
-	// it cannot run a probe around the control plane's scope check.
-	if e.sessions != nil {
-		info, ok := e.sessions.Get(execution.ID)
-		if !ok || info.Name != probe.ControlSessionTitle {
-			writeReceipt(execution.Stdout, probe.Receipt{
-				Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "不是控制面打开的探测会话"},
-			})
-			return nil, nil
-		}
+	// The engine marks the operator's direct command channel structurally. A
+	// model bash session never carries that marker, so it cannot drive the
+	// executor around the control plane's scope check. This is not based on a
+	// session title or any other caller-supplied string.
+	if !coretool.IsOperatorCommand(ctx) {
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "该命令只能由控制面签发"},
+		})
+		return nil, nil
 	}
 	args := execution.Args
 	if len(args) == 0 {
 		writeReceipt(execution.Stdout, probe.Receipt{
-			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops probe --task <file>"},
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops <probe|catalog|browse|query> --task <file>"},
 		})
 		return nil, nil
 	}
-	if args[0] != string(probe.OpProbe) {
+	op := probe.Op(args[0])
+	if !op.Valid() {
 		writeReceipt(execution.Stdout, probe.Receipt{
-			Error: &probe.ReceiptError{Code: probe.CodeUnsupportedOp, Message: "用法：ops probe --task <file>"},
+			Error: &probe.ReceiptError{Code: probe.CodeUnsupportedOp, Message: "用法：ops <probe|catalog|browse|query> --task <file>"},
 		})
 		return nil, nil
 	}
@@ -98,7 +90,7 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 	taskPath := fs.String("task", "", "任务文件路径（0600，一次性）")
 	if err := fs.Parse(args[1:]); err != nil || *taskPath == "" || fs.NArg() > 0 {
 		writeReceipt(execution.Stdout, probe.Receipt{
-			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops probe --task <file>"},
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops <probe|catalog|browse|query> --task <file>"},
 		})
 		return nil, nil
 	}
@@ -129,6 +121,14 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 	if err := json.Unmarshal(raw, &task); err != nil {
 		writeReceipt(execution.Stdout, probe.Receipt{
 			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "任务文件不是合法 JSON"},
+		})
+		return nil, nil
+	}
+	if task.Op != op {
+		writeReceipt(execution.Stdout, probe.Receipt{
+			RequestID: task.RequestID,
+			Op:        task.Op,
+			Error:     &probe.ReceiptError{Code: probe.CodeInvalid, Message: "命令行操作与任务文件不一致"},
 		})
 		return nil, nil
 	}

@@ -242,6 +242,10 @@ func (driver) ReadOnlyQuery(_ context.Context, _ ops.DBRequest, _ string) (*ops.
 	return nil, fmt.Errorf("%w: MongoDB 不支持 SQL 查询，请浏览集合", ops.ErrUnsupported)
 }
 
+func (driver) Execute(_ context.Context, _ ops.DBRequest, _ string) (*ops.QueryResult, error) {
+	return nil, fmt.Errorf("%w: MongoDB 不支持 SQL 查询，请浏览集合", ops.ErrUnsupported)
+}
+
 func bsonToString(value any) string {
 	switch x := value.(type) {
 	case nil:

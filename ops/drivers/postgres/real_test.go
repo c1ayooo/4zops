@@ -129,6 +129,28 @@ func TestRealPostgres(t *testing.T) {
 	if err := setup.QueryRowContext(ctx, "SELECT COUNT(*) FROM public."+table).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("写语句被执行了（行数 %d, %v）", count, err)
 	}
+	if _, err := ops.ExecuteQuery(ctx, req, "INSERT INTO public."+table+" VALUES (3,'gamma')"); !errors.Is(err, ops.ErrReadOnly) {
+		t.Fatalf("ExecuteQuery 在写开关关闭时执行了写语句: %v", err)
+	}
+	writeSpec := connection.Spec()
+	writeSpec.AllowWrite = true
+	writeConnection, err := ops.NewConnection(writeSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReq := ops.DBRequest{Connection: writeConnection, Credential: credential}
+	inserted, err := ops.ExecuteQuery(ctx, writeReq, "INSERT INTO public."+table+" VALUES (3,'gamma')")
+	if err != nil || inserted.ReadOnly || inserted.Affected != 1 {
+		t.Fatalf("打开写开关后插入失败: %+v %v", inserted, err)
+	}
+	updated, err := ops.ExecuteQuery(ctx, writeReq, "UPDATE public."+table+" SET note='delta' WHERE id=3")
+	if err != nil || updated.Affected != 1 {
+		t.Fatalf("写语句影响行数不对: %+v %v", updated, err)
+	}
+	after, err := ops.ExecuteQuery(ctx, req, "SELECT note FROM public."+table+" WHERE id=3")
+	if err != nil || after.Rows == nil || len(after.Rows.Rows) != 1 || after.Rows.Rows[0][0] != "delta" {
+		t.Fatalf("写入后读回不对: %+v %v", after, err)
+	}
 	version, err := ops.ProbeDatabase(ctx, req)
 	if err != nil || version == "" {
 		t.Fatalf("探测版本失败: %q %v", version, err)

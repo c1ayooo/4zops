@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -19,6 +20,9 @@ import (
 type fakeDB struct {
 	version string
 	err     error
+	catalog *ops.Catalog
+	rows    *ops.BrowseResult
+	query   *ops.QueryResult
 }
 
 var fakeDBInstance = &fakeDB{}
@@ -33,23 +37,54 @@ func (f *fakeDB) Probe(context.Context, ops.DBRequest) (string, error) {
 }
 
 func (f *fakeDB) Databases(context.Context, ops.DBRequest) (*ops.Catalog, error) {
-	return &ops.Catalog{}, nil
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.catalog != nil {
+		return f.catalog, nil
+	}
+	return &ops.Catalog{Level: ops.CatalogLevelDatabases}, nil
 }
 
 func (f *fakeDB) Tables(context.Context, ops.DBRequest, string, string) (*ops.Catalog, error) {
-	return &ops.Catalog{}, nil
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &ops.Catalog{Level: ops.CatalogLevelTables}, nil
 }
 
 func (f *fakeDB) Columns(context.Context, ops.DBRequest, string, string, string) (*ops.Catalog, error) {
-	return &ops.Catalog{}, nil
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &ops.Catalog{Level: ops.CatalogLevelColumns}, nil
 }
 
 func (f *fakeDB) Browse(context.Context, ops.DBRequest, ops.BrowseTarget, int, int) (*ops.BrowseResult, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.rows != nil {
+		return f.rows, nil
+	}
 	return &ops.BrowseResult{}, nil
 }
 
 func (f *fakeDB) ReadOnlyQuery(context.Context, ops.DBRequest, string) (*ops.BrowseResult, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	return &ops.BrowseResult{}, nil
+}
+
+func (f *fakeDB) Execute(context.Context, ops.DBRequest, string) (*ops.QueryResult, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.query != nil {
+		return f.query, nil
+	}
+	return &ops.QueryResult{ReadOnly: true, Rows: &ops.BrowseResult{}}, nil
 }
 
 func TestMain(m *testing.M) {
@@ -201,6 +236,119 @@ func TestTaskValidation(t *testing.T) {
 		func(task *Task) { task.Credential = Credential{} },
 	} {
 		task := valid
+		mutate(&task)
+		if err := task.Validate(); err == nil {
+			t.Fatalf("非法任务被接受: %+v", task)
+		}
+	}
+}
+
+func TestRunCatalogLevels(t *testing.T) {
+	for _, level := range []ops.CatalogLevel{ops.CatalogLevelDatabases, ops.CatalogLevelTables, ops.CatalogLevelColumns} {
+		*fakeDBInstance = fakeDB{}
+		task := dbTask(t, ops.KindPostgres)
+		task.Op = OpCatalog
+		catalog := &CatalogRequest{Level: level, Database: "app", Schema: "public"}
+		if level == ops.CatalogLevelColumns {
+			catalog.Table = "users"
+		}
+		task.Catalog = catalog
+		receipt := Run(context.Background(), task, directDialer())
+		if !receipt.OK || receipt.Catalog == nil || receipt.Catalog.Level != level {
+			t.Fatalf("%s 目录回执不对: %+v", level, receipt)
+		}
+	}
+	*fakeDBInstance = fakeDB{}
+	task := dbTask(t, ops.KindPostgres)
+	task.Op = OpCatalog
+	task.Catalog = &CatalogRequest{Level: "unknown"}
+	receipt := Run(context.Background(), task, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeInvalid {
+		t.Fatalf("未知目录层级没有点名: %+v", receipt)
+	}
+}
+
+func TestRunBrowseReturnsRows(t *testing.T) {
+	*fakeDBInstance = fakeDB{rows: &ops.BrowseResult{Columns: []string{"id"}, Rows: [][]string{{"1"}}}}
+	task := dbTask(t, ops.KindPostgres)
+	task.Op = OpBrowse
+	task.Browse = &ops.BrowseTarget{Database: "app", Name: "users"}
+	receipt := Run(context.Background(), task, directDialer())
+	if !receipt.OK || receipt.Rows == nil || len(receipt.Rows.Rows) != 1 {
+		t.Fatalf("浏览回执不对: %+v", receipt)
+	}
+}
+
+func TestRunQueryReadAndWrite(t *testing.T) {
+	*fakeDBInstance = fakeDB{query: &ops.QueryResult{ReadOnly: true, Rows: &ops.BrowseResult{Columns: []string{"n"}, Rows: [][]string{{"1"}}}}}
+	task := dbTask(t, ops.KindPostgres)
+	task.Op = OpQuery
+	task.Statement = "SELECT 1"
+	receipt := Run(context.Background(), task, directDialer())
+	if !receipt.OK || receipt.Query == nil || !receipt.Query.ReadOnly || receipt.Query.Rows == nil {
+		t.Fatalf("只读查询回执不对: %+v", receipt)
+	}
+
+	*fakeDBInstance = fakeDB{query: &ops.QueryResult{Affected: 3}}
+	writeSpec := task.Connection
+	writeSpec.AllowWrite = true
+	task.Connection = writeSpec
+	receipt = Run(context.Background(), task, directDialer())
+	if !receipt.OK || receipt.Query == nil || receipt.Query.ReadOnly || receipt.Query.Affected != 3 {
+		t.Fatalf("写查询回执不对: %+v", receipt)
+	}
+}
+
+func TestRunQueryFailureCodes(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("%w: 没有打开写操作", ops.ErrReadOnly), CodeWriteDisabled},
+		{&ops.QueryError{Failure: ops.QueryFailureDatabase}, CodeDatabaseMissing},
+		{&ops.QueryError{Failure: ops.QueryFailurePermission}, CodePermission},
+		{&ops.QueryError{Failure: ops.QueryFailureSyntax}, CodeSyntax},
+		{&ops.QueryError{Failure: ops.QueryFailureTimeout}, CodeTimeout},
+		{&ops.QueryError{Failure: ops.QueryFailureNetwork}, CodeNetwork},
+		{&ops.QueryError{Failure: ops.QueryFailureFailed}, CodeQueryFailed},
+	} {
+		*fakeDBInstance = fakeDB{err: tc.err}
+		task := dbTask(t, ops.KindPostgres)
+		task.Op = OpQuery
+		task.Statement = "SELECT 1"
+		receipt := Run(context.Background(), task, directDialer())
+		if receipt.OK || receipt.Error == nil || receipt.Error.Code != tc.code {
+			t.Fatalf("查询错误 %v 的回执 = %+v, want %s", tc.err, receipt, tc.code)
+		}
+	}
+}
+
+func TestRunDatabaseOpOnSSHIsUnsupported(t *testing.T) {
+	fixture := sshtest.Start(t)
+	task := sshTask(t, fixture, fixture.Fingerprint, fixture.Password)
+	task.Op = OpQuery
+	task.Statement = "SELECT 1"
+	receipt := Run(context.Background(), task, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeUnsupportedKind {
+		t.Fatalf("SSH 上的数据库操作没有如实拒绝: %+v", receipt)
+	}
+}
+
+func TestTaskValidationPerOp(t *testing.T) {
+	base := dbTask(t, ops.KindPostgres)
+	for _, mutate := range []func(*Task){
+		func(task *Task) { task.Op = OpCatalog; task.Catalog = nil },
+		func(task *Task) { task.Op = OpCatalog; task.Catalog = &CatalogRequest{Level: ops.CatalogLevelColumns} },
+		func(task *Task) { task.Op = OpBrowse; task.Browse = nil },
+		func(task *Task) {
+			task.Op = OpBrowse
+			task.Browse = &ops.BrowseTarget{Name: "users; DROP"}
+			task.Credential = Credential{Password: "secret-password"}
+		},
+		func(task *Task) { task.Op = OpQuery; task.Statement = "" },
+		func(task *Task) { task.Op = OpQuery; task.Statement = strings.Repeat("x", MaxStatementBytes+1) },
+	} {
+		task := base
 		mutate(&task)
 		if err := task.Validate(); err == nil {
 			t.Fatalf("非法任务被接受: %+v", task)

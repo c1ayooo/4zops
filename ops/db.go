@@ -67,6 +67,16 @@ type BrowseTarget struct {
 	Name     string `json:"name,omitempty"`
 }
 
+// QueryResult is one executed statement. A read sets ReadOnly and Rows; a
+// write sets Affected (zero is a real answer) and leaves Rows nil. The write
+// only runs when the connection's allow-write switch is on.
+type QueryResult struct {
+	ReadOnly bool          `json:"read_only"`
+	Affected int64         `json:"affected"`
+	Rows     *BrowseResult `json:"rows,omitempty"`
+	Note     string        `json:"note,omitempty"`
+}
+
 // DBRequest is one database operation's inputs: the validated connection, its
 // credential, and the egress dialer (nil means the driver's direct default).
 type DBRequest struct {
@@ -129,6 +139,10 @@ type DBDriver interface {
 	Columns(ctx context.Context, req DBRequest, database, schema, table string) (*Catalog, error)
 	Browse(ctx context.Context, req DBRequest, target BrowseTarget, limit, offset int) (*BrowseResult, error)
 	ReadOnlyQuery(ctx context.Context, req DBRequest, text string) (*BrowseResult, error)
+	// Execute runs one statement: reads go through the read-only path, writes
+	// only when req.Connection.AllowWrite is true. The driver classifies the
+	// statement; the caller cannot choose the path.
+	Execute(ctx context.Context, req DBRequest, text string) (*QueryResult, error)
 }
 
 var (
@@ -502,6 +516,34 @@ func ReadOnlyQuery(ctx context.Context, req DBRequest, text string) (*BrowseResu
 	ctx, cancel := dbContext(ctx)
 	defer cancel()
 	result, err := driver.ReadOnlyQuery(ctx, req, text)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, fmt.Errorf("ops: 数据库驱动返回了空结果")
+	}
+	return result, nil
+}
+
+// ExecuteQuery runs one statement through the driver's classifier. A read runs
+// read-only; a write runs only when the connection's allow-write switch is on,
+// otherwise the driver returns ErrReadOnly. There is no caller-side switch that
+// can turn a write into a read.
+func ExecuteQuery(ctx context.Context, req DBRequest, text string) (*QueryResult, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	kind := req.Connection.Kind()
+	if kind == KindRedis || kind == KindMongoDB {
+		return nil, fmt.Errorf("%w: %s 不支持 SQL 查询，请浏览键或集合", ErrUnsupported, kind)
+	}
+	driver, err := dbDriverFor(kind)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := dbContext(ctx)
+	defer cancel()
+	result, err := driver.Execute(ctx, req, text)
 	if err != nil {
 		return nil, err
 	}

@@ -272,6 +272,85 @@ func (driver) ReadOnlyQuery(ctx context.Context, req ops.DBRequest, text string)
 	return result, nil
 }
 
+// Execute runs one statement. classifyExec decides the path; a write is
+// refused here unless the connection's allow-write switch is on.
+func (driver) Execute(ctx context.Context, req ops.DBRequest, text string) (*ops.QueryResult, error) {
+	readOnly, stmt, err := classifyExec(text)
+	if err != nil {
+		return nil, err
+	}
+	if readOnly {
+		result, err := (driver{}).ReadOnlyQuery(ctx, req, stmt)
+		if err != nil {
+			return nil, err
+		}
+		return &ops.QueryResult{ReadOnly: true, Rows: result, Note: result.Note}, nil
+	}
+	if !req.Connection.AllowWrite() {
+		return nil, fmt.Errorf("%w: 这条连接没有打开「允许写操作」", ops.ErrReadOnly)
+	}
+	db, err := open(req.Connection, req.Credential, req.Dialer)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	result, err := db.ExecContext(ctx, stmt)
+	if err != nil {
+		return nil, mssqlQueryError(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, &ops.QueryError{Failure: ops.QueryFailureFailed, Err: err}
+	}
+	return &ops.QueryResult{Affected: affected, Note: fmt.Sprintf("写操作完成，影响 %d 行", affected)}, nil
+}
+
+// classifyExec decides whether one statement is a read or a write. It reuses
+// classify for reads; any other single statement (a leading write word, or a
+// read containing INTO/locking/write constructs) is a write candidate. Empty
+// and multi-statement input never reaches the database.
+func classifyExec(text string) (readOnly bool, stmt string, err error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false, "", fmt.Errorf("%w: 查询不能为空", ops.ErrInvalid)
+	}
+	if !dbutil.SingleStatement(trimmed) {
+		return false, "", fmt.Errorf("%w: 仅允许单条语句", ops.ErrInvalid)
+	}
+	if len(dbutil.Tokens(trimmed)) == 0 {
+		return false, "", fmt.Errorf("%w: 查询不能为空", ops.ErrInvalid)
+	}
+	if stmt, err := classify(trimmed); err == nil {
+		return true, stmt, nil
+	}
+	return false, trimmed, nil
+}
+
+func mssqlQueryError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return &ops.QueryError{Failure: ops.QueryFailureTimeout, Err: err}
+	}
+	var sqlErr mssqldrv.Error
+	if errors.As(err, &sqlErr) {
+		switch sqlErr.Number {
+		case 4060:
+			return &ops.QueryError{Failure: ops.QueryFailureDatabase, Err: err}
+		case 229, 230:
+			return &ops.QueryError{Failure: ops.QueryFailurePermission, Err: err}
+		case 102:
+			return &ops.QueryError{Failure: ops.QueryFailureSyntax, Err: err}
+		case 1205, 1222:
+			return &ops.QueryError{Failure: ops.QueryFailureTimeout, Err: err}
+		}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return &ops.QueryError{Failure: ops.QueryFailureNetwork, Err: err}
+	}
+	return &ops.QueryError{Failure: ops.QueryFailureFailed, Err: err}
+}
+
 var writeWords = map[string]bool{
 	"insert": true, "update": true, "delete": true, "merge": true, "truncate": true,
 	"alter": true, "drop": true, "create": true, "exec": true, "execute": true,

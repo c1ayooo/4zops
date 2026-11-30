@@ -28,6 +28,7 @@ type fakeDriver struct {
 	catalog *Catalog
 	browse  *BrowseResult
 	query   *BrowseResult
+	execute *QueryResult
 	err     error
 	version string
 }
@@ -102,6 +103,19 @@ func (f *fakeDriver) ReadOnlyQuery(_ context.Context, req DBRequest, text string
 		return f.query, nil
 	}
 	return &BrowseResult{Columns: []string{"c"}}, nil
+}
+
+func (f *fakeDriver) Execute(_ context.Context, req DBRequest, text string) (*QueryResult, error) {
+	f.calls++
+	f.lastRequest = req
+	f.lastText = text
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.execute != nil {
+		return f.execute, nil
+	}
+	return &QueryResult{ReadOnly: true, Rows: &BrowseResult{Columns: []string{"c"}}}, nil
 }
 
 var fakeDrivers = map[Kind]*fakeDriver{}
@@ -447,10 +461,28 @@ func TestDBDispatch(t *testing.T) {
 	}
 }
 
+func TestExecuteQueryDispatchesOneStatement(t *testing.T) {
+	sqlFake := resetFake(t, KindPostgres)
+	sqlFake.execute = &QueryResult{ReadOnly: false, Affected: 2, Note: "写操作完成，影响 2 行"}
+	got, err := ExecuteQuery(context.Background(), dbRequest(t, KindPostgres), "UPDATE t SET a=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ReadOnly || got.Affected != 2 {
+		t.Fatalf("写回执不对: %+v", got)
+	}
+	if sqlFake.lastText != "UPDATE t SET a=1" {
+		t.Fatalf("ExecuteQuery 没有传原文: %q", sqlFake.lastText)
+	}
+}
+
 func TestNonSQLKindsRejectQuery(t *testing.T) {
 	for _, kind := range []Kind{KindRedis, KindMongoDB} {
 		if _, err := ReadOnlyQuery(context.Background(), dbRequest(t, kind), "SELECT 1"); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("%s 的 SQL 查询没有如实报不支持: %v", kind, err)
+		}
+		if _, err := ExecuteQuery(context.Background(), dbRequest(t, kind), "SELECT 1"); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("%s 的 ExecuteQuery 没有如实报不支持: %v", kind, err)
 		}
 	}
 }

@@ -161,3 +161,68 @@ func TestProbeErrorClassification(t *testing.T) {
 		t.Fatalf("网络失败没有分类: %v", err)
 	}
 }
+
+func TestClassifyExecSeparatesReadsAndWrites(t *testing.T) {
+	for _, sql := range []string{"SELECT 1", "WITH x AS (SELECT 1) SELECT * FROM x"} {
+		readOnly, _, err := classifyExec(sql)
+		if err != nil || !readOnly {
+			t.Fatalf("classifyExec(%q) = readOnly=%v, %v", sql, readOnly, err)
+		}
+	}
+	for _, sql := range []string{"INSERT INTO t VALUES(1)", "SET NOCOUNT ON", "SELECT 1 FOR UPDATE", "SELECT * INTO newtable FROM t"} {
+		readOnly, _, err := classifyExec(sql)
+		if err != nil || readOnly {
+			t.Fatalf("classifyExec(%q) = readOnly=%v, %v", sql, readOnly, err)
+		}
+	}
+	for _, sql := range []string{"", "SELECT 1; DROP TABLE t"} {
+		if _, _, err := classifyExec(sql); !errors.Is(err, ops.ErrInvalid) {
+			t.Fatalf("classifyExec(%q) 没有当成非法输入: %v", sql, err)
+		}
+	}
+}
+
+func TestExecuteWriteNeedsTheSwitch(t *testing.T) {
+	req := ops.DBRequest{Connection: testConnection(t), Credential: ops.Credential{Password: "secret"}}
+	_, err := Driver().Execute(context.Background(), req, "INSERT INTO t VALUES(1)")
+	if !errors.Is(err, ops.ErrReadOnly) {
+		t.Fatalf("写开关关闭时写语句被执行: %v", err)
+	}
+}
+
+func TestExecuteWriteUsesTheDialerAfterTheSwitch(t *testing.T) {
+	spec := testConnection(t).Spec()
+	spec.AllowWrite = true
+	connection, err := ops.NewConnection(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialer := &recordingDialer{err: errors.New("stop")}
+	_, err = Driver().Execute(context.Background(), ops.DBRequest{
+		Connection: connection, Credential: ops.Credential{Password: "secret"}, Dialer: dialer,
+	}, "INSERT INTO t VALUES(1)")
+	var queryErr *ops.QueryError
+	if !errors.As(err, &queryErr) {
+		t.Fatalf("写路径失败没有分类: %v", err)
+	}
+}
+
+func TestQueryErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want ops.QueryFailure
+	}{
+		{mssqldrv.Error{Number: 4060}, ops.QueryFailureDatabase},
+		{mssqldrv.Error{Number: 229}, ops.QueryFailurePermission},
+		{mssqldrv.Error{Number: 230}, ops.QueryFailurePermission},
+		{mssqldrv.Error{Number: 102}, ops.QueryFailureSyntax},
+		{mssqldrv.Error{Number: 1205}, ops.QueryFailureTimeout},
+		{&net.OpError{Op: "read", Err: errors.New("reset")}, ops.QueryFailureNetwork},
+		{errors.New("server said no"), ops.QueryFailureFailed},
+	} {
+		var queryErr *ops.QueryError
+		if err := mssqlQueryError(tc.err); !errors.As(err, &queryErr) || queryErr.Failure != tc.want {
+			t.Fatalf("mssqlQueryError(%v) = %v, want %s", tc.err, err, tc.want)
+		}
+	}
+}

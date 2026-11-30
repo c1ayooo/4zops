@@ -73,6 +73,44 @@ func (e *ProbeError) Unwrap() error {
 	return e.Err
 }
 
+// QueryFailure classifies why a database query failed, so the node executor
+// can name the reason without matching driver error text. A write refused by
+// the allow-write switch is ErrReadOnly instead: that is a policy decision,
+// not a database failure.
+type QueryFailure string
+
+const (
+	QueryFailureDatabase   QueryFailure = "database_missing"
+	QueryFailurePermission QueryFailure = "permission"
+	QueryFailureSyntax     QueryFailure = "syntax"
+	QueryFailureTimeout    QueryFailure = "timeout"
+	QueryFailureNetwork    QueryFailure = "network"
+	QueryFailureFailed     QueryFailure = "failed"
+)
+
+// QueryError wraps a database query failure with its classification.
+type QueryError struct {
+	Failure QueryFailure
+	Err     error
+}
+
+func (e *QueryError) Error() string {
+	if e == nil {
+		return "ops: 数据库查询失败"
+	}
+	if e.Err == nil {
+		return "ops: 数据库查询失败（" + string(e.Failure) + "）"
+	}
+	return "ops: 数据库查询失败（" + string(e.Failure) + "）：" + e.Err.Error()
+}
+
+func (e *QueryError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // FieldError names the input field that failed validation and why.
 type FieldError struct {
 	Field  string

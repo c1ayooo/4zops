@@ -145,13 +145,19 @@ ops.RegisterDBDriver(postgres.Driver())
     边界。
   - Redis/MongoDB 没有 SQL，返回 `ErrUnsupported`。
   - 写语句在这个接口的任何路径都不会被执行；拒绝文案会说明写操作需要连接打开写开关并走
-    写操作接口（“允许写操作”的写路径属于后续的数据库操作工单）。
+    `ExecuteQuery`。
+- `ExecuteQuery(ctx, req, text)` 执行一条语句：只读语句走上面的只读路径；写语句只有连接
+  的 `allow_write` 为真时才执行，否则返回 `ErrReadOnly`。判定在驱动里，接口层没有另一个
+  开关可以绕过。写路径返回 `QueryResult{Affected}`（零也是真实结果），读路径返回
+  `QueryResult{ReadOnly:true, Rows}`；`*QueryError` 的 `Failure` 为
+  database_missing/permission/syntax/timeout/network/failed，供执行体点名。空语句与多语句
+  在进入数据库前被拒（`ErrInvalid`）。Redis/MongoDB 没有 SQL 查询。
 
 ### 错误
 
-`ErrDriverMissing`（驱动未注册）、`ErrReadOnly`（非只读查询，带拒绝原因与“写操作需要打开
-写开关”的说明）、`ErrUnsupported`（该类型没有这个层级/操作）；字段错误仍是 `*FieldError`，
-unwrap 到 `ErrInvalid`。
+`ErrDriverMissing`（驱动未注册）、`ErrReadOnly`（写语句但连接没有打开写开关）、
+`ErrUnsupported`（该类型没有这个层级/操作）；`*QueryError` 分类数据库执行失败；字段错误
+仍是 `*FieldError`，unwrap 到 `ErrInvalid`。
 
 ## 探测与节点执行体
 
@@ -160,12 +166,15 @@ unwrap 到 `ErrInvalid`。
   `buildInfo`）。失败是 `*ProbeError`，`Failure` 为 auth/network/timeout/unsupported/failed，
   节点执行体据此点名原因。
 - `ops/probe` 是节点侧执行体核心：`Task`（request_id、op、not_after、connection、
-  credential）与 `Receipt`（ok、fingerprint、trust、version、error{code,message}）。操作词表
-  目前只有 `probe`，后续操作扩这张表。SSH 探测先取指纹：无记录时 `trust=first_trust` 且不
-  发凭据；已有记录且匹配时再拨号验证认证，`trust=trusted`；指纹变化返回 `trust_changed`。
-- `extension/` 是引擎适配：贡献一个不在模型发现里的 `ops` 命令（`ops probe --task <file>`），
-  只接受控制面用 `4zrcin ops probe` 标题打开的会话（模型的 bash 会话不进）；任务票据在运行前
-  删除。隧道节点由启动器的指令循环直接调用 `ops/probe`。
+  credential + 按操作的 catalog/browse/limit/offset/statement）与 `Receipt`（ok、
+  fingerprint、trust、version、catalog、rows、query{read_only,affected,rows}、
+  error{code,message}）。操作词表是封闭集合：`probe`、`catalog`、`browse`、`query`；每种
+  操作有自己的字段校验。SSH 探测先取指纹：无记录时 `trust=first_trust` 且不发凭据；已有记录
+  且匹配时再拨号验证认证，`trust=trusted`；指纹变化返回 `trust_changed`。
+- `extension/` 是引擎适配：贡献一个不在模型发现里的 `ops` 命令
+  （`ops <probe|catalog|browse|query> --task <file>`）。执行体只接受引擎结构性标记的操作员
+  直连命令通道（模型 bash 会话没有这个标记，不靠会话标题）；任务票据在运行前删除。隧道
+  节点由启动器的指令循环直接调用 `ops/probe`。
 - `ops/drivers` 注册五种数据库驱动；协议库本身仍不 import 驱动。
 - 凭据交接（V2）：本地/直连节点由控制面在 case 目录写一次性任务票据（0600，执行体读后即删）；
   隧道节点把同一个 `Task` 放在认证的指令体里（`/node/next` → `/node/ops-result`）。
@@ -190,7 +199,9 @@ unwrap 到 `ErrInvalid`。
 
 ## 已知限制
 
-- 数据库半边已实现；SFTP 上传下载、SSH 终端交互流、节点执行体与前端尚未实现。
+- 数据库的目录、浏览、查询与写操作已实现；查询历史、写开关审计与接口落在外壳（case 目录
+  的 `.ops/query-history.jsonl` 与 `.ops/write-switches.jsonl`）。SFTP 上传下载、SSH 终端
+  交互流与前端尚未实现。
 - 协议库不提供封存与直连代理实现；`Sealer` 与 `Dialer` 必须由使用方注入。`ops/proxydial`
   是可选包，支持明文 HTTP CONNECT，不支持 HTTPS 代理 TLS 与 SOCKS。
 - 数据库驱动必须显式 import 并注册；没注册的类型返回 `ErrDriverMissing`。`ops` 核心本身

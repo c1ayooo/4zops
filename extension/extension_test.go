@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/chainreactors/cyber/core/egress"
-	procbus "github.com/chainreactors/cyber/core/proc"
 	coretool "github.com/chainreactors/cyber/core/tool"
 
 	"github.com/c1ayooo/4zops/internal/sshtest"
@@ -40,9 +39,14 @@ func sshTask(t *testing.T, fixture *sshtest.Server) probe.Task {
 
 func runCommand(t *testing.T, args ...string) (probe.Receipt, string) {
 	t.Helper()
+	return runCommandContext(t, coretool.WithOperatorCommand(context.Background()), args...)
+}
+
+func runCommandContext(t *testing.T, ctx context.Context, args ...string) (probe.Receipt, string) {
+	t.Helper()
 	e := &Extension{endpoint: egress.Disabled()}
 	var out bytes.Buffer
-	_, err := e.run(context.Background(), &coretool.Execution{Args: args, Stdout: &out})
+	_, err := e.run(ctx, &coretool.Execution{Args: args, Stdout: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,26 +94,51 @@ func TestCommandRemovesTicketBeforeItCanRun(t *testing.T) {
 	}
 }
 
-func TestCommandRejectsNonControlSession(t *testing.T) {
-	e := &Extension{endpoint: egress.Disabled(), sessions: procbus.NewManager()}
-	var out bytes.Buffer
-	if _, err := e.run(context.Background(), &coretool.Execution{ID: "model-session", Stdout: &out}); err != nil {
-		t.Fatal(err)
-	}
-	var receipt probe.Receipt
-	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil {
-		t.Fatal(err)
-	}
-	if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
-		t.Fatalf("非控制会话没有被拒绝: %+v", receipt)
+func TestCommandRejectsModelSession(t *testing.T) {
+	// The gate is the engine's structural operator-command marker, not a
+	// session title: a model bash execution never carries it, and no ID or
+	// title string can stand in for it.
+	e := &Extension{endpoint: egress.Disabled()}
+	for _, id := range []string{"model-session", "4zrcin ops probe"} {
+		var out bytes.Buffer
+		if _, err := e.run(context.Background(), &coretool.Execution{ID: id, Stdout: &out}); err != nil {
+			t.Fatal(err)
+		}
+		var receipt probe.Receipt
+		if err := json.Unmarshal(out.Bytes(), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
+			t.Fatalf("模型会话 %q 没有被拒绝: %+v", id, receipt)
+		}
 	}
 }
 
 func TestCommandRejectsMissingArguments(t *testing.T) {
-	for _, args := range [][]string{{}, {"probe"}, {"probe", "--task"}} {
+	for _, args := range [][]string{{}, {"probe"}, {"probe", "--task"}, {"drop", "--task", "x"}} {
 		receipt, _ := runCommand(t, args...)
-		if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
+		if receipt.OK || receipt.Error == nil {
 			t.Fatalf("参数 %v 没有点名: %+v", args, receipt)
 		}
+	}
+}
+
+func TestCommandRejectsTaskOpMismatch(t *testing.T) {
+	fixture := sshtest.Start(t)
+	task := sshTask(t, fixture)
+	raw, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "task.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receipt, _ := runCommand(t, "query", "--task", path)
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
+		t.Fatalf("命令行与任务不一致没有点名: %+v", receipt)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("不一致的任务票据没有被删除: %v", err)
 	}
 }

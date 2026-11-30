@@ -19,20 +19,40 @@ import (
 	"github.com/c1ayooo/4zops/ops"
 )
 
-// Op is the closed task word list. Only probe exists in this ticket; later
-// operations extend this set with their own validation.
+// Op is the closed task word list. Each word has its own validation and its
+// own execution branch; there is no free-form command channel.
 type Op string
 
-const OpProbe Op = "probe"
+const (
+	OpProbe   Op = "probe"
+	OpCatalog Op = "catalog"
+	OpBrowse  Op = "browse"
+	OpQuery   Op = "query"
+)
 
 // Valid reports whether o is one of the task words.
-func (o Op) Valid() bool { return o == OpProbe }
+func (o Op) Valid() bool {
+	switch o {
+	case OpProbe, OpCatalog, OpBrowse, OpQuery:
+		return true
+	default:
+		return false
+	}
+}
 
-// ControlSessionTitle marks the operator control session the console opens for
-// a probe. The engine adapter only runs the command from that session, so the
-// model's own bash session cannot drive the executor around the control
-// plane's scope check.
-const ControlSessionTitle = "4zrcin ops probe"
+// MaxStatementBytes bounds one query's text. It matches the task file's size
+// budget so a statement cannot turn the ticket into an unbounded payload.
+const MaxStatementBytes = 128 << 10
+
+// CatalogRequest names one level of the database tree. The dispatcher and the
+// driver validate the identifiers; the executor only checks the level and the
+// fields that level requires.
+type CatalogRequest struct {
+	Level    ops.CatalogLevel `json:"level"`
+	Database string           `json:"database,omitempty"`
+	Schema   string           `json:"schema,omitempty"`
+	Table    string           `json:"table,omitempty"`
+}
 
 // Credential is the task's secret block. It spells the fields out because the
 // protocol library's Credential refuses JSON serialization; the task file or
@@ -43,8 +63,8 @@ type Credential struct {
 	Passphrase string `json:"passphrase,omitempty"`
 }
 
-func (c Credential) String() string   { return "exec.Credential{redacted}" }
-func (c Credential) GoString() string { return "exec.Credential{redacted}" }
+func (c Credential) String() string   { return "probe.Credential{redacted}" }
+func (c Credential) GoString() string { return "probe.Credential{redacted}" }
 
 func (c Credential) opsCredential() ops.Credential {
 	return ops.Credential{Password: c.Password, PrivateKey: c.PrivateKey, Passphrase: c.Passphrase}
@@ -59,6 +79,14 @@ type Task struct {
 	NotAfter   time.Time          `json:"not_after,omitempty"`
 	Connection ops.ConnectionSpec `json:"connection"`
 	Credential Credential         `json:"credential"`
+
+	// One operation's payload. Catalog, Browse and Statement are read only by
+	// their matching op; the others are ignored.
+	Catalog   *CatalogRequest   `json:"catalog,omitempty"`
+	Browse    *ops.BrowseTarget `json:"browse,omitempty"`
+	Limit     int               `json:"limit,omitempty"`
+	Offset    int               `json:"offset,omitempty"`
+	Statement string            `json:"statement,omitempty"`
 }
 
 // TaskError names the task field that failed validation.
@@ -82,13 +110,60 @@ func (t Task) Validate() error {
 		return taskErr("request_id", "不能为空、不能超过 80 个字符或含控制字符")
 	}
 	if !t.Op.Valid() {
-		return taskErr("op", "必须是 probe（得到 %q）", t.Op)
+		return taskErr("op", "必须是 probe/catalog/browse/query 之一（得到 %q）", t.Op)
 	}
 	connection, err := ops.NewConnection(t.Connection)
 	if err != nil {
 		return err
 	}
-	return t.Credential.opsCredential().Validate(connection.Kind(), connection.Auth())
+	if err := t.Credential.opsCredential().Validate(connection.Kind(), connection.Auth()); err != nil {
+		return err
+	}
+	if t.Op == OpProbe || !connection.Kind().IsDatabase() {
+		// The database ops name an SSH connection's unsupported kind in Run;
+		// validating a shape it will never use would hide the real reason.
+		return nil
+	}
+	switch t.Op {
+	case OpCatalog:
+		if t.Catalog == nil {
+			return taskErr("catalog", "不能为空")
+		}
+		switch t.Catalog.Level {
+		case ops.CatalogLevelDatabases:
+			if t.Catalog.Table != "" {
+				return taskErr("catalog.table", "数据库层级不接受表名")
+			}
+		case ops.CatalogLevelTables:
+			if t.Catalog.Table != "" {
+				return taskErr("catalog.table", "表层级不接受表名")
+			}
+		case ops.CatalogLevelColumns:
+			if t.Catalog.Table == "" {
+				return taskErr("catalog.table", "列层级需要表名")
+			}
+		default:
+			return taskErr("catalog.level", "必须是 databases/tables/columns（得到 %q）", t.Catalog.Level)
+		}
+	case OpBrowse:
+		if t.Browse == nil {
+			return taskErr("browse", "不能为空")
+		}
+		if err := t.Browse.Validate(connection.Kind()); err != nil {
+			return err
+		}
+		if t.Limit < 0 || t.Offset < 0 {
+			return taskErr("limit", "不能为负数")
+		}
+	case OpQuery:
+		if strings.TrimSpace(t.Statement) == "" {
+			return taskErr("statement", "不能为空")
+		}
+		if len(t.Statement) > MaxStatementBytes {
+			return taskErr("statement", "不能超过 %d 字节", MaxStatementBytes)
+		}
+	}
+	return nil
 }
 
 func (t Task) connection() (ops.Connection, error) {
@@ -109,6 +184,11 @@ const (
 	CodeExpired         = "expired"
 	CodeProbeFailed     = "probe_failed"
 	CodeNodeUnsupported = "node_unsupported"
+	CodeWriteDisabled   = "write_disabled"
+	CodeDatabaseMissing = "database_missing"
+	CodePermission      = "permission"
+	CodeSyntax          = "syntax"
+	CodeQueryFailed     = "query_failed"
 )
 
 // Trust is the SSH trust state a successful probe reports.
@@ -127,13 +207,16 @@ type ReceiptError struct {
 
 // Receipt is the node's one answer. It never contains a credential.
 type Receipt struct {
-	RequestID   string        `json:"request_id"`
-	Op          Op            `json:"op,omitempty"`
-	OK          bool          `json:"ok"`
-	Fingerprint string        `json:"fingerprint,omitempty"`
-	Trust       Trust         `json:"trust,omitempty"`
-	Version     string        `json:"version,omitempty"`
-	Error       *ReceiptError `json:"error,omitempty"`
+	RequestID   string            `json:"request_id"`
+	Op          Op                `json:"op,omitempty"`
+	OK          bool              `json:"ok"`
+	Fingerprint string            `json:"fingerprint,omitempty"`
+	Trust       Trust             `json:"trust,omitempty"`
+	Version     string            `json:"version,omitempty"`
+	Catalog     *ops.Catalog      `json:"catalog,omitempty"`
+	Rows        *ops.BrowseResult `json:"rows,omitempty"`
+	Query       *ops.QueryResult  `json:"query,omitempty"`
+	Error       *ReceiptError     `json:"error,omitempty"`
 }
 
 // Run executes one task. Failures are receipts, not Go errors: the caller
@@ -154,7 +237,16 @@ func Run(ctx context.Context, task Task, dialer ops.Dialer) Receipt {
 		return failed(receipt, CodeInvalid, err.Error())
 	}
 	credential := task.Credential.opsCredential()
-	if connection.Kind() == ops.KindSSH {
+	if task.Op == OpProbe {
+		if connection.Kind() != ops.KindSSH {
+			version, err := ops.ProbeDatabase(ctx, ops.DBRequest{Connection: connection, Credential: credential, Dialer: dialer})
+			if err != nil {
+				return failed(receipt, databaseFailureCode(err), err.Error())
+			}
+			receipt.OK = true
+			receipt.Version = version
+			return receipt
+		}
 		fingerprint, err := ops.Probe(ctx, dialer, connection)
 		if err != nil {
 			return failed(receipt, sshFailureCode(err), err.Error())
@@ -179,13 +271,49 @@ func Run(ctx context.Context, task Task, dialer ops.Dialer) Receipt {
 		client.Close()
 		return receipt
 	}
-	version, err := ops.ProbeDatabase(ctx, ops.DBRequest{Connection: connection, Credential: credential, Dialer: dialer})
-	if err != nil {
-		return failed(receipt, databaseFailureCode(err), err.Error())
+	if !connection.Kind().IsDatabase() {
+		return failed(receipt, CodeUnsupportedKind, fmt.Sprintf("%s 连接不支持%s", connection.Kind(), task.Op))
 	}
-	receipt.OK = true
-	receipt.Version = version
+	req := ops.DBRequest{Connection: connection, Credential: credential, Dialer: dialer}
+	switch task.Op {
+	case OpCatalog:
+		catalog, err := runCatalog(ctx, req, *task.Catalog)
+		if err != nil {
+			return failed(receipt, databaseFailureCode(err), err.Error())
+		}
+		receipt.OK = true
+		receipt.Catalog = catalog
+	case OpBrowse:
+		rows, err := ops.Browse(ctx, req, *task.Browse, task.Limit, task.Offset)
+		if err != nil {
+			return failed(receipt, databaseFailureCode(err), err.Error())
+		}
+		receipt.OK = true
+		receipt.Rows = rows
+	case OpQuery:
+		result, err := ops.ExecuteQuery(ctx, req, task.Statement)
+		if err != nil {
+			return failed(receipt, queryFailureCode(err), err.Error())
+		}
+		receipt.OK = true
+		receipt.Query = result
+	default:
+		return failed(receipt, CodeUnsupportedOp, fmt.Sprintf("不支持的操作 %q", task.Op))
+	}
 	return receipt
+}
+
+func runCatalog(ctx context.Context, req ops.DBRequest, catalog CatalogRequest) (*ops.Catalog, error) {
+	switch catalog.Level {
+	case ops.CatalogLevelDatabases:
+		return ops.Databases(ctx, req)
+	case ops.CatalogLevelTables:
+		return ops.Tables(ctx, req, catalog.Database, catalog.Schema)
+	case ops.CatalogLevelColumns:
+		return ops.Columns(ctx, req, catalog.Database, catalog.Schema, catalog.Table)
+	default:
+		return nil, fmt.Errorf("%w: 未知的目录层级 %q", ops.ErrInvalid, catalog.Level)
+	}
 }
 
 func failed(receipt Receipt, code, message string) Receipt {
@@ -217,6 +345,12 @@ func databaseFailureCode(err error) string {
 	switch {
 	case errors.Is(err, ops.ErrDriverMissing):
 		return CodeDriverMissing
+	case errors.Is(err, ops.ErrReadOnly):
+		return CodeWriteDisabled
+	case errors.Is(err, ops.ErrInvalid):
+		return CodeInvalid
+	case errors.Is(err, ops.ErrUnsupported):
+		return CodeUnsupportedKind
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return CodeTimeout
 	}
@@ -234,6 +368,37 @@ func databaseFailureCode(err error) string {
 		}
 	}
 	return CodeProbeFailed
+}
+
+func queryFailureCode(err error) string {
+	switch {
+	case errors.Is(err, ops.ErrDriverMissing):
+		return CodeDriverMissing
+	case errors.Is(err, ops.ErrReadOnly):
+		return CodeWriteDisabled
+	case errors.Is(err, ops.ErrInvalid):
+		return CodeInvalid
+	case errors.Is(err, ops.ErrUnsupported):
+		return CodeUnsupportedKind
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return CodeTimeout
+	}
+	var queryErr *ops.QueryError
+	if errors.As(err, &queryErr) {
+		switch queryErr.Failure {
+		case ops.QueryFailureDatabase:
+			return CodeDatabaseMissing
+		case ops.QueryFailurePermission:
+			return CodePermission
+		case ops.QueryFailureSyntax:
+			return CodeSyntax
+		case ops.QueryFailureTimeout:
+			return CodeTimeout
+		case ops.QueryFailureNetwork:
+			return CodeNetwork
+		}
+	}
+	return CodeQueryFailed
 }
 
 // Clip trims a message and caps it at max runes, appending an ellipsis.
