@@ -37,7 +37,7 @@ ops/                    协议库，只依赖标准库、golang.org/x/crypto/ssh
   proxydial/            可选 HTTP CONNECT 拨号器
   internal/dbutil/      SQL 词法助手
   internal/sshtest/     测试用的本机回环 SSH/SFTP 假服务，不执行任何命令
-extension/              引擎适配：把 ops 命令装进节点的操作员命令通道（依赖引擎 fork）
+extension/              引擎适配：ops 命令与节点 PTY 的 SSH 会话源（依赖引擎 fork）
 docs/                   能力范围、接口与已知限制
 ```
 

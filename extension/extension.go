@@ -15,9 +15,12 @@ import (
 	"flag"
 	"io"
 	"os"
+	"sync"
+	"time"
 
 	"github.com/chainreactors/cyber/core/egress"
 	"github.com/chainreactors/cyber/core/extension"
+	procbus "github.com/chainreactors/cyber/core/proc"
 	coretool "github.com/chainreactors/cyber/core/tool"
 
 	"github.com/c1ayooo/4zops/ops/drivers"
@@ -32,13 +35,28 @@ type Config struct{}
 // Extension contributes the ops command.
 type Extension struct {
 	endpoint egress.Endpoint
+	sessions procbus.Sessions
+
+	termMu     sync.Mutex
+	termActive int
+	termIdle   time.Duration
+	termLive   time.Duration
 }
+
+const (
+	// MaxSSHTerminals bounds SSH terminal sessions on one node. The limit is
+	// per node, not per project: one node's PTY registry serves every project.
+	MaxSSHTerminals = 8
+	// SSHTerminalIdle is how long a session may have no input or output before
+	// the node closes it. It is reported as a normal close, not retried.
+	SSHTerminalIdle = 30 * time.Minute
+)
 
 // New builds the extension and installs the database drivers the executor
 // serves.
 func New(Config) *Extension {
 	drivers.Register()
-	return &Extension{}
+	return &Extension{termIdle: SSHTerminalIdle, termLive: time.Minute}
 }
 
 // CommandName is the registered native command.
@@ -49,7 +67,12 @@ func (e *Extension) Load(scope *extension.Scope) error {
 	if err != nil {
 		return err
 	}
+	sessions, err := extension.Use[procbus.Sessions](scope)
+	if err != nil {
+		return err
+	}
 	e.endpoint = endpoint
+	e.sessions = sessions
 	usage := "ops " + probe.OpList + " --task <file>"
 	return extension.Add(scope, coretool.Command{
 		Name:           CommandName,
