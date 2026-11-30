@@ -1,0 +1,48 @@
+package ops
+
+import (
+	"errors"
+	"fmt"
+)
+
+var (
+	// ErrInvalid is the parent of every validation failure. FieldError
+	// unwraps to it, so callers test errors.Is(err, ErrInvalid) instead of
+	// matching messages.
+	ErrInvalid = errors.New("ops: 连接不合法")
+	// ErrConflict means the revision a caller based an update on no longer
+	// matches the stored one: someone else changed the connection.
+	ErrConflict = errors.New("ops: 连接已被别人改过，请重新读取后再保存")
+	// ErrTrust means no host fingerprint is recorded yet. The caller probes
+	// first and records what the operator confirms; Dial sends no credential
+	// until then.
+	ErrTrust = errors.New("ops: 主机指纹未记录，请先探测并确认")
+	// ErrHostKeyChanged means the host presented a different key than the
+	// recorded fingerprint. Dial refuses before sending any credential.
+	ErrHostKeyChanged = errors.New("ops: 主机指纹变了")
+	// ErrCredential means the SSH handshake or authentication failed.
+	ErrCredential = errors.New("ops: SSH 握手或认证失败")
+	// ErrDial means the TCP connection to the target could not be opened.
+	ErrDial = errors.New("ops: 拨号目标失败")
+	// ErrNoDialer means the consumer did not inject a Dialer.
+	ErrNoDialer = errors.New("ops: 未注入拨号器")
+)
+
+// FieldError names the input field that failed validation and why.
+type FieldError struct {
+	Field  string
+	Reason string
+}
+
+func (e *FieldError) Error() string {
+	return fmt.Sprintf("ops: 字段 %s %s", e.Field, e.Reason)
+}
+
+// Unwrap lets errors.Is(err, ErrInvalid) match every field error.
+func (e *FieldError) Unwrap() error { return ErrInvalid }
+
+// fieldErr builds a FieldError; the reason carries the offending value when
+// that helps the caller fix it.
+func fieldErr(field, format string, args ...any) error {
+	return &FieldError{Field: field, Reason: fmt.Sprintf(format, args...)}
+}

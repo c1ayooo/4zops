@@ -1,0 +1,353 @@
+package ops
+
+import (
+	"encoding/json"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// Kind is the closed set of connection kinds. A connection has exactly one
+// kind and one host; there is no connection that is both SSH and a database.
+type Kind string
+
+const (
+	KindSSH      Kind = "ssh"
+	KindMySQL    Kind = "mysql"
+	KindPostgres Kind = "postgres"
+	KindMSSQL    Kind = "mssql"
+	KindRedis    Kind = "redis"
+	KindMongoDB  Kind = "mongodb"
+)
+
+var allKinds = [...]Kind{KindSSH, KindMySQL, KindPostgres, KindMSSQL, KindRedis, KindMongoDB}
+
+// Valid reports whether k is one of the supported kinds.
+func (k Kind) Valid() bool {
+	for _, want := range allKinds {
+		if k == want {
+			return true
+		}
+	}
+	return false
+}
+
+// IsDatabase reports whether k is a database kind (every kind except SSH).
+func (k Kind) IsDatabase() bool { return k.Valid() && k != KindSSH }
+
+// Auth is the closed set of authentication methods. SSH accepts both; database
+// kinds accept password only.
+type Auth string
+
+const (
+	AuthPassword Auth = "password"
+	AuthKey      Auth = "key"
+)
+
+// Valid reports whether a is one of the supported authentication methods.
+func (a Auth) Valid() bool { return a == AuthPassword || a == AuthKey }
+
+// SourceKind names where a connection came from.
+type SourceKind string
+
+const (
+	SourceFact   SourceKind = "fact"
+	SourceManual SourceKind = "manual"
+)
+
+// Source is where a connection came from: a ledger fact declared by the model,
+// or an operator's manual entry.
+type Source struct {
+	Kind     SourceKind `json:"kind"`
+	FactID   string     `json:"fact_id,omitempty"`
+	Operator string     `json:"operator,omitempty"`
+}
+
+// ConnectionSpec is the input shape of a connection. Every entry path — model
+// declarations, operator forms and command-channel operations — builds one and
+// passes it to NewConnection; that call is the only way to obtain a
+// Connection.
+type ConnectionSpec struct {
+	Kind        Kind   `json:"kind"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Username    string `json:"username,omitempty"`
+	Auth        Auth   `json:"auth"`
+	Database    string `json:"database,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	Source      Source `json:"source"`
+	AllowWrite  bool   `json:"allow_write,omitempty"`
+	Revision    int64  `json:"revision"`
+}
+
+// Connection is one validated connection: exactly one kind, one host and one
+// authentication method. Fields are unexported so an invalid combination
+// cannot be built by assignment; NewConnection and JSON decoding (which runs
+// the same validation) are the only constructors. The credential is a separate
+// block and never part of a Connection.
+type Connection struct {
+	kind        Kind
+	host        string
+	port        int
+	username    string
+	auth        Auth
+	database    string
+	fingerprint string
+	source      Source
+	allowWrite  bool
+	revision    int64
+}
+
+// NewConnection validates spec and returns the connection it describes.
+// Surrounding whitespace is trimmed from text fields; nothing else is
+// rewritten, so an invalid value is reported instead of silently fixed.
+func NewConnection(spec ConnectionSpec) (Connection, error) {
+	spec.Kind = Kind(strings.TrimSpace(string(spec.Kind)))
+	spec.Host = strings.TrimSpace(spec.Host)
+	spec.Username = strings.TrimSpace(spec.Username)
+	spec.Auth = Auth(strings.TrimSpace(string(spec.Auth)))
+	spec.Database = strings.TrimSpace(spec.Database)
+	spec.Fingerprint = strings.TrimSpace(spec.Fingerprint)
+	spec.Source.Kind = SourceKind(strings.TrimSpace(string(spec.Source.Kind)))
+	spec.Source.FactID = strings.TrimSpace(spec.Source.FactID)
+	spec.Source.Operator = strings.TrimSpace(spec.Source.Operator)
+	if err := validateConnection(spec); err != nil {
+		return Connection{}, err
+	}
+	return Connection{
+		kind:        spec.Kind,
+		host:        spec.Host,
+		port:        spec.Port,
+		username:    spec.Username,
+		auth:        spec.Auth,
+		database:    spec.Database,
+		fingerprint: spec.Fingerprint,
+		source:      spec.Source,
+		allowWrite:  spec.AllowWrite,
+		revision:    spec.Revision,
+	}, nil
+}
+
+func (c Connection) Kind() Kind          { return c.kind }
+func (c Connection) Host() string        { return c.host }
+func (c Connection) Port() int           { return c.port }
+func (c Connection) Username() string    { return c.username }
+func (c Connection) Auth() Auth          { return c.auth }
+func (c Connection) Database() string    { return c.database }
+func (c Connection) Fingerprint() string { return c.fingerprint }
+func (c Connection) Source() Source      { return c.source }
+func (c Connection) AllowWrite() bool    { return c.allowWrite }
+func (c Connection) Revision() int64     { return c.revision }
+func (c Connection) Address() string     { return net.JoinHostPort(c.host, strconv.Itoa(c.port)) }
+
+// Spec returns the connection as an editable value; pass the result to
+// NewConnection again after changing it.
+func (c Connection) Spec() ConnectionSpec {
+	return ConnectionSpec{
+		Kind:        c.kind,
+		Host:        c.host,
+		Port:        c.port,
+		Username:    c.username,
+		Auth:        c.auth,
+		Database:    c.database,
+		Fingerprint: c.fingerprint,
+		Source:      c.source,
+		AllowWrite:  c.allowWrite,
+		Revision:    c.revision,
+	}
+}
+
+// MarshalJSON encodes the validated spec. There is no credential in a
+// Connection, so nothing secret can ride along.
+func (c Connection) MarshalJSON() ([]byte, error) { return json.Marshal(c.Spec()) }
+
+// UnmarshalJSON validates before accepting a stored connection, so a ledger
+// file that holds an illegal combination fails to load instead of becoming a
+// live connection.
+func (c *Connection) UnmarshalJSON(data []byte) error {
+	var spec ConnectionSpec
+	if err := json.Unmarshal(data, &spec); err != nil {
+		return err
+	}
+	decoded, err := NewConnection(spec)
+	if err != nil {
+		return err
+	}
+	*c = decoded
+	return nil
+}
+
+const (
+	maxHost       = 253
+	maxUsername   = 128
+	maxDatabase   = 128
+	maxSourceText = 200
+)
+
+var fingerprintRE = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+
+// ValidFingerprint reports whether value has the OpenSSH SHA256 fingerprint
+// shape ("SHA256:" followed by 43 base64 characters).
+func ValidFingerprint(value string) bool { return fingerprintRE.MatchString(value) }
+
+func validateConnection(spec ConnectionSpec) error {
+	if !spec.Kind.Valid() {
+		return fieldErr("kind", "必须是 ssh、mysql、postgres、mssql、redis、mongodb 之一（得到 %q）", spec.Kind)
+	}
+	if err := validateHost(spec.Host); err != nil {
+		return err
+	}
+	if spec.Port < 1 || spec.Port > 65535 {
+		return fieldErr("port", "必须在 1..65535 之间（得到 %d）", spec.Port)
+	}
+	if !spec.Auth.Valid() {
+		return fieldErr("auth", "必须是 password 或 key（得到 %q）", spec.Auth)
+	}
+	if spec.Kind != KindSSH && spec.Auth != AuthPassword {
+		return fieldErr("auth", "只有 SSH 连接支持私钥认证（%s 使用 %q）", spec.Kind, spec.Auth)
+	}
+	if err := validateUsername(spec.Kind, spec.Username); err != nil {
+		return err
+	}
+	if err := validateDatabase(spec.Kind, spec.Database); err != nil {
+		return err
+	}
+	if err := validateFingerprint(spec.Kind, spec.Fingerprint); err != nil {
+		return err
+	}
+	if spec.Kind == KindSSH && spec.AllowWrite {
+		return fieldErr("allow_write", "SSH 连接没有写操作开关")
+	}
+	if err := validateSource(spec.Source); err != nil {
+		return err
+	}
+	if spec.Revision < 0 {
+		return fieldErr("revision", "不能为负（得到 %d）", spec.Revision)
+	}
+	return nil
+}
+
+func validateHost(host string) error {
+	if host == "" {
+		return fieldErr("host", "不能为空")
+	}
+	if len(host) > maxHost {
+		return fieldErr("host", "长度超过 %d（得到 %d）", maxHost, len(host))
+	}
+	if strings.ContainsFunc(host, unicode.IsControl) {
+		return fieldErr("host", "包含控制字符")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
+			return fieldErr("host", "不能是未指定、组播或链路本地地址（%q）", host)
+		}
+		return nil
+	}
+	return validateHostname(host)
+}
+
+// validateHostname accepts DNS host names and rejects everything else,
+// including host:port pairs and bracketed IPv6 literals.
+func validateHostname(host string) error {
+	for _, label := range strings.Split(host, ".") {
+		if label == "" {
+			return fieldErr("host", "主机名 %q 含空标签", host)
+		}
+		if len(label) > 63 {
+			return fieldErr("host", "主机名 %q 的单个标签超过 63 个字符", host)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fieldErr("host", "主机名 %q 的标签不能以连字符开头或结尾", host)
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			alnum := ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9'
+			if !alnum && ch != '-' {
+				return fieldErr("host", "主机名 %q 含非法字符 %q", host, ch)
+			}
+		}
+	}
+	return nil
+}
+
+func validateUsername(kind Kind, username string) error {
+	if len(username) > maxUsername {
+		return fieldErr("username", "长度超过 %d（得到 %d）", maxUsername, len(username))
+	}
+	if strings.ContainsFunc(username, unicode.IsControl) {
+		return fieldErr("username", "包含控制字符")
+	}
+	if username == "" && kind != KindRedis && kind != KindMongoDB {
+		return fieldErr("username", "不能为空")
+	}
+	return nil
+}
+
+func validateDatabase(kind Kind, database string) error {
+	if kind == KindSSH {
+		if database != "" {
+			return fieldErr("database", "SSH 连接没有数据库名")
+		}
+		return nil
+	}
+	if len(database) > maxDatabase {
+		return fieldErr("database", "长度超过 %d（得到 %d）", maxDatabase, len(database))
+	}
+	if strings.ContainsFunc(database, unicode.IsControl) {
+		return fieldErr("database", "包含控制字符")
+	}
+	return nil
+}
+
+func validateFingerprint(kind Kind, fingerprint string) error {
+	if kind != KindSSH {
+		if fingerprint != "" {
+			return fieldErr("fingerprint", "只有 SSH 连接有主机指纹")
+		}
+		return nil
+	}
+	if fingerprint != "" && !ValidFingerprint(fingerprint) {
+		return fieldErr("fingerprint", "必须是 SHA256: 加 43 位 base64（得到 %q）", fingerprint)
+	}
+	return nil
+}
+
+func validateSource(source Source) error {
+	switch source.Kind {
+	case SourceFact:
+		if source.FactID == "" {
+			return fieldErr("source.fact_id", "来源是事实时不能为空")
+		}
+		if err := validateSourceText("source.fact_id", source.FactID); err != nil {
+			return err
+		}
+		if source.Operator != "" {
+			return fieldErr("source.operator", "来源是事实时不接受操作员")
+		}
+	case SourceManual:
+		if source.Operator == "" {
+			return fieldErr("source.operator", "来源是手工填写时不能为空")
+		}
+		if err := validateSourceText("source.operator", source.Operator); err != nil {
+			return err
+		}
+		if source.FactID != "" {
+			return fieldErr("source.fact_id", "来源是手工填写时不接受事实编号")
+		}
+	default:
+		return fieldErr("source.kind", "必须是 fact 或 manual（得到 %q）", source.Kind)
+	}
+	return nil
+}
+
+func validateSourceText(field, value string) error {
+	if len(value) > maxSourceText {
+		return fieldErr(field, "长度超过 %d（得到 %d）", maxSourceText, len(value))
+	}
+	if strings.ContainsFunc(value, unicode.IsControl) {
+		return fieldErr(field, "包含控制字符")
+	}
+	return nil
+}
