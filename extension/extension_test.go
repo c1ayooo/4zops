@@ -153,6 +153,13 @@ func TestCommandRunsFileOperationForOperator(t *testing.T) {
 	}
 }
 
+func TestCommandUsageNamesEveryWord(t *testing.T) {
+	receipt, _ := runCommand(t)
+	if receipt.Error == nil || !strings.Contains(receipt.Error.Message, "mkdir") || !strings.Contains(receipt.Error.Message, "delete") {
+		t.Fatalf("用法没有列出完整词表: %+v", receipt)
+	}
+}
+
 func TestCommandRejectsMissingArguments(t *testing.T) {
 	for _, args := range [][]string{{}, {"probe"}, {"probe", "--task"}, {"drop", "--task", "x"}} {
 		receipt, _ := runCommand(t, args...)

@@ -3,7 +3,6 @@ package ops
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -85,6 +84,9 @@ func TestFileOperationsRoundTrip(t *testing.T) {
 		var fileErr *FileError
 		if !errors.As(err, &fileErr) || fileErr.Failure != FileFailureExists {
 			t.Fatalf("覆盖目标没有点名 exists: %v", err)
+		}
+		if !strings.Contains(err.Error(), "覆盖") || !strings.Contains(err.Error(), "未执行") {
+			t.Fatalf("覆盖目标没有说清后果: %q", err.Error())
 		}
 	}
 	if err := RemovePath(ctx, client, "/ops07/renamed"); err != nil {
@@ -210,5 +212,4 @@ func TestFileErrorsDoNotNeedCredentials(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), fixture.Password) {
 		t.Fatalf("文件错误泄露了凭据: %v", err)
 	}
-	_ = fmt.Sprintf("%v", err)
 }

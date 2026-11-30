@@ -150,7 +150,7 @@ func fileTask(t *testing.T, fixture *sshtest.Server, op Op, path, target string)
 
 func TestTaskValidationForFileOps(t *testing.T) {
 	base := Task{
-		RequestID: "file-task", Op: OpList, Path: "/tmp",
+		RequestID: "file-task", Op: OpListDir, Path: "/tmp",
 		Connection: ops.ConnectionSpec{
 			Kind: ops.KindSSH, Host: "host.example.test", Port: 22, Username: "reader",
 			Auth: ops.AuthPassword, Fingerprint: "SHA256:" + strings.Repeat("a", 43),
@@ -184,7 +184,7 @@ func TestRunFileOperations(t *testing.T) {
 	if receipt := Run(context.Background(), mkdir, directDialer()); !receipt.OK {
 		t.Fatalf("建目录失败: %+v", receipt)
 	}
-	list := fileTask(t, fixture, OpList, "/ops07", "")
+	list := fileTask(t, fixture, OpListDir, "/ops07", "")
 	receipt := Run(context.Background(), list, directDialer())
 	if !receipt.OK || receipt.Listing == nil || receipt.Listing.Path != "/ops07" {
 		t.Fatalf("列目录回执不对: %+v", receipt)
@@ -197,7 +197,7 @@ func TestRunFileOperations(t *testing.T) {
 	if receipt := Run(context.Background(), remove, directDialer()); !receipt.OK {
 		t.Fatalf("删除失败: %+v", receipt)
 	}
-	missing := fileTask(t, fixture, OpList, "/missing", "")
+	missing := fileTask(t, fixture, OpListDir, "/missing", "")
 	receipt = Run(context.Background(), missing, directDialer())
 	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeNotFound {
 		t.Fatalf("不存在没有点名: %+v", receipt)
@@ -257,7 +257,7 @@ func TestRunFileInvalidPathAndWrongKind(t *testing.T) {
 		t.Fatalf("相对路径没有被拒: %+v", receipt)
 	}
 	db := dbTask(t, ops.KindPostgres)
-	db.Op = OpList
+	db.Op = OpListDir
 	db.Path = "/"
 	receipt = Run(context.Background(), db, directDialer())
 	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeUnsupportedKind {
@@ -381,8 +381,8 @@ func TestTaskValidation(t *testing.T) {
 	}
 }
 
-func TestOpNamesMatchValid(t *testing.T) {
-	for _, word := range strings.Split(OpNames, "|") {
+func TestOpListMatchesValid(t *testing.T) {
+	for _, word := range strings.Split(OpList, "|") {
 		if !Op(word).Valid() {
 			t.Fatalf("usage word %q is not accepted by Valid", word)
 		}

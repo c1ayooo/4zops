@@ -50,7 +50,7 @@ func (e *Extension) Load(scope *extension.Scope) error {
 		return err
 	}
 	e.endpoint = endpoint
-	usage := "ops " + probe.OpNames + " --task <file>"
+	usage := "ops " + probe.OpList + " --task <file>"
 	return extension.Add(scope, coretool.Command{
 		Name:           CommandName,
 		Usage:          "Usage: " + usage,
@@ -73,16 +73,17 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 		return nil, nil
 	}
 	args := execution.Args
+	usage := "用法：ops " + probe.OpList + " --task <file>"
 	if len(args) == 0 {
 		writeReceipt(execution.Stdout, probe.Receipt{
-			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops <probe|catalog|browse|query> --task <file>"},
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: usage},
 		})
 		return nil, nil
 	}
 	op := probe.Op(args[0])
 	if !op.Valid() {
 		writeReceipt(execution.Stdout, probe.Receipt{
-			Error: &probe.ReceiptError{Code: probe.CodeUnsupportedOp, Message: "用法：ops <probe|catalog|browse|query> --task <file>"},
+			Error: &probe.ReceiptError{Code: probe.CodeUnsupportedOp, Message: usage},
 		})
 		return nil, nil
 	}
@@ -91,7 +92,7 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 	taskPath := fs.String("task", "", "任务文件路径（0600，一次性）")
 	if err := fs.Parse(args[1:]); err != nil || *taskPath == "" || fs.NArg() > 0 {
 		writeReceipt(execution.Stdout, probe.Receipt{
-			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops <probe|catalog|browse|query> --task <file>"},
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: usage},
 		})
 		return nil, nil
 	}

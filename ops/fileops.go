@@ -136,7 +136,7 @@ func ListDirectory(ctx context.Context, client *ssh.Client, remote string) (*Dir
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	listing := &DirListing{Path: remote, Entries: entries, Truncated: truncated}
 	if truncated {
-		listing.Note = fmt.Sprintf("目录超过 %d 条，已截断", MaxDirectoryEntries)
+		listing.Note = fmt.Sprintf("目录达到 %d 条读取上限，已截断（点目录也计入）", MaxDirectoryEntries)
 	}
 	return listing, nil
 }
@@ -167,11 +167,14 @@ func RenamePath(ctx context.Context, client *ssh.Client, from, to string) error 
 	if err := ValidatePath(from); err != nil {
 		return err
 	}
-	if err := validateFileField("target", to); err != nil {
+	if err := ValidateTarget(to); err != nil {
 		return err
 	}
-	if from == "/" || to == "/" {
+	if from == "/" {
 		return fieldErr("path", "不能重命名根目录")
+	}
+	if to == "/" {
+		return fieldErr("target", "不能重命名根目录")
 	}
 	if from == to {
 		return fieldErr("target", "不能与源路径相同")

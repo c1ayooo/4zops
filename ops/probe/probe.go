@@ -28,7 +28,7 @@ const (
 	OpCatalog Op = "catalog"
 	OpBrowse  Op = "browse"
 	OpQuery   Op = "query"
-	OpList    Op = "list"
+	OpListDir Op = "list"
 	OpMkdir   Op = "mkdir"
 	OpRename  Op = "rename"
 	OpDelete  Op = "delete"
@@ -37,7 +37,7 @@ const (
 // Valid reports whether o is one of the task words.
 func (o Op) Valid() bool {
 	switch o {
-	case OpProbe, OpCatalog, OpBrowse, OpQuery, OpList, OpMkdir, OpRename, OpDelete:
+	case OpProbe, OpCatalog, OpBrowse, OpQuery, OpListDir, OpMkdir, OpRename, OpDelete:
 		return true
 	default:
 		return false
@@ -48,12 +48,12 @@ func (o Op) Valid() bool {
 // operations require an SSH connection; the database words require a database
 // connection.
 func (o Op) File() bool {
-	return o == OpList || o == OpMkdir || o == OpRename || o == OpDelete
+	return o == OpListDir || o == OpMkdir || o == OpRename || o == OpDelete
 }
 
-// OpNames is the closed word list as it appears in usage text. It must stay in
+// OpList is the closed word list as it appears in usage text. It must stay in
 // sync with Valid; the test suite checks every word here is accepted.
-const OpNames = "probe|catalog|browse|query|list|mkdir|rename|delete"
+const OpList = "probe|catalog|browse|query|list|mkdir|rename|delete"
 
 // MaxStatementBytes bounds one query's text. It matches the task file's size
 // budget so a statement cannot turn the ticket into an unbounded payload.
@@ -127,7 +127,7 @@ func (t Task) Validate() error {
 		return taskErr("request_id", "不能为空、不能超过 80 个字符或含控制字符")
 	}
 	if !t.Op.Valid() {
-		return taskErr("op", "必须是封闭词表之一（得到 %q）；可选：%s", t.Op, OpNames)
+		return taskErr("op", "必须是封闭词表之一（得到 %q）；可选：%s", t.Op, OpList)
 	}
 	connection, err := ops.NewConnection(t.Connection)
 	if err != nil {
@@ -256,7 +256,7 @@ const (
 	CodeNotFound        = "not_found"
 	CodeNotEmpty        = "not_empty"
 	CodeExists          = "exists"
-	CodeFileFailed      = "file_failed"
+	CodeFileFailed      = "failed"
 )
 
 // Trust is the SSH trust state a successful probe reports.
@@ -385,7 +385,7 @@ func runFile(ctx context.Context, task Task, connection ops.Connection, credenti
 	}
 	defer client.Close()
 	switch task.Op {
-	case OpList:
+	case OpListDir:
 		listing, err := ops.ListDirectory(ctx, client, task.Path)
 		if err != nil {
 			return failed(receipt, fileFailureCode(err), err.Error())
