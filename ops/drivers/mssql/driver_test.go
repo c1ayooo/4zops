@@ -226,3 +226,7 @@ func TestQueryErrorClassification(t *testing.T) {
 		}
 	}
 }
+
+func classifyExec(text string) (bool, string, error) {
+	return ops.ClassifyStatement(text, classify)
+}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/c1ayooo/4zops/ops/internal/dbutil"
 )
 
 const (
@@ -523,6 +525,28 @@ func ReadOnlyQuery(ctx context.Context, req DBRequest, text string) (*BrowseResu
 		return nil, fmt.Errorf("ops: 数据库驱动返回了空结果")
 	}
 	return result, nil
+}
+
+// ClassifyStatement separates one accepted read from a write candidate. read is
+// the dialect's read-only classifier; when it accepts the text the statement is
+// a read with that classifier's rewritten form (for example, a row limit).
+// Anything else that is one statement is a write candidate; empty and
+// multi-statement input never reaches a database.
+func ClassifyStatement(text string, read func(string) (string, error)) (readOnly bool, stmt string, err error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false, "", fmt.Errorf("%w: 查询不能为空", ErrInvalid)
+	}
+	if !dbutil.SingleStatement(trimmed) {
+		return false, "", fmt.Errorf("%w: 仅允许单条语句", ErrInvalid)
+	}
+	if len(dbutil.Tokens(trimmed)) == 0 {
+		return false, "", fmt.Errorf("%w: 查询不能为空", ErrInvalid)
+	}
+	if rewritten, err := read(trimmed); err == nil {
+		return true, rewritten, nil
+	}
+	return false, trimmed, nil
 }
 
 // ExecuteQuery runs one statement through the driver's classifier. A read runs

@@ -151,6 +151,11 @@ func TestRealPostgres(t *testing.T) {
 	if err != nil || after.Rows == nil || len(after.Rows.Rows) != 1 || after.Rows.Rows[0][0] != "delta" {
 		t.Fatalf("写入后读回不对: %+v %v", after, err)
 	}
+	_, err = ops.ExecuteQuery(ctx, req, "SELECT * FORM")
+	var queryErr *ops.QueryError
+	if !errors.As(err, &queryErr) || queryErr.Failure != ops.QueryFailureSyntax {
+		t.Fatalf("只读语法错误没有分类: %v", err)
+	}
 	version, err := ops.ProbeDatabase(ctx, req)
 	if err != nil || version == "" {
 		t.Fatalf("探测版本失败: %q %v", version, err)

@@ -40,6 +40,10 @@ func (o Op) Valid() bool {
 	}
 }
 
+// OpList is the closed word list as it appears in usage text. It must stay in
+// sync with Valid; the test suite checks every word here is accepted.
+const OpList = "probe|catalog|browse|query"
+
 // MaxStatementBytes bounds one query's text. It matches the task file's size
 // budget so a statement cannot turn the ticket into an unbounded payload.
 const MaxStatementBytes = 128 << 10
@@ -122,10 +126,16 @@ func (t Task) Validate() error {
 	if t.Op == OpProbe || !connection.Kind().IsDatabase() {
 		// The database ops name an SSH connection's unsupported kind in Run;
 		// validating a shape it will never use would hide the real reason.
+		if t.Op == OpProbe && (t.Catalog != nil || t.Browse != nil || t.Statement != "" || t.Limit != 0 || t.Offset != 0) {
+			return taskErr("payload", "probe 不接受数据库操作的载荷")
+		}
 		return nil
 	}
 	switch t.Op {
 	case OpCatalog:
+		if t.Browse != nil || t.Statement != "" || t.Limit != 0 || t.Offset != 0 {
+			return taskErr("payload", "catalog 不接受 browse/query 的载荷")
+		}
 		if t.Catalog == nil {
 			return taskErr("catalog", "不能为空")
 		}
@@ -146,6 +156,9 @@ func (t Task) Validate() error {
 			return taskErr("catalog.level", "必须是 databases/tables/columns（得到 %q）", t.Catalog.Level)
 		}
 	case OpBrowse:
+		if t.Catalog != nil || t.Statement != "" {
+			return taskErr("payload", "browse 不接受 catalog/query 的载荷")
+		}
 		if t.Browse == nil {
 			return taskErr("browse", "不能为空")
 		}
@@ -156,6 +169,9 @@ func (t Task) Validate() error {
 			return taskErr("limit", "不能为负数")
 		}
 	case OpQuery:
+		if t.Catalog != nil || t.Browse != nil || t.Limit != 0 || t.Offset != 0 {
+			return taskErr("payload", "query 不接受 catalog/browse 的载荷")
+		}
 		if strings.TrimSpace(t.Statement) == "" {
 			return taskErr("statement", "不能为空")
 		}
@@ -367,36 +383,33 @@ func databaseFailureCode(err error) string {
 			return CodeUnsupportedKind
 		}
 	}
+	var queryErr *ops.QueryError
+	if errors.As(err, &queryErr) {
+		return queryCode(queryErr.Failure)
+	}
 	return CodeProbeFailed
 }
 
-func queryFailureCode(err error) string {
-	switch {
-	case errors.Is(err, ops.ErrDriverMissing):
-		return CodeDriverMissing
-	case errors.Is(err, ops.ErrReadOnly):
-		return CodeWriteDisabled
-	case errors.Is(err, ops.ErrInvalid):
-		return CodeInvalid
-	case errors.Is(err, ops.ErrUnsupported):
-		return CodeUnsupportedKind
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+func queryCode(failure ops.QueryFailure) string {
+	switch failure {
+	case ops.QueryFailureDatabase:
+		return CodeDatabaseMissing
+	case ops.QueryFailurePermission:
+		return CodePermission
+	case ops.QueryFailureSyntax:
+		return CodeSyntax
+	case ops.QueryFailureTimeout:
 		return CodeTimeout
+	case ops.QueryFailureNetwork:
+		return CodeNetwork
+	default:
+		return CodeQueryFailed
 	}
-	var queryErr *ops.QueryError
-	if errors.As(err, &queryErr) {
-		switch queryErr.Failure {
-		case ops.QueryFailureDatabase:
-			return CodeDatabaseMissing
-		case ops.QueryFailurePermission:
-			return CodePermission
-		case ops.QueryFailureSyntax:
-			return CodeSyntax
-		case ops.QueryFailureTimeout:
-			return CodeTimeout
-		case ops.QueryFailureNetwork:
-			return CodeNetwork
-		}
+}
+
+func queryFailureCode(err error) string {
+	if code := databaseFailureCode(err); code != CodeProbeFailed {
+		return code
 	}
 	return CodeQueryFailed
 }

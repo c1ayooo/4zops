@@ -50,10 +50,11 @@ func (e *Extension) Load(scope *extension.Scope) error {
 		return err
 	}
 	e.endpoint = endpoint
+	usage := "ops " + probe.OpList + " --task <file>"
 	return extension.Add(scope, coretool.Command{
 		Name:           CommandName,
-		Usage:          "Usage: ops <probe|catalog|browse|query> --task <file>",
-		QuickReference: "ops <op> --task <file>: run one operator ops task",
+		Usage:          "Usage: " + usage,
+		QuickReference: usage + ": run one operator ops task",
 		Run:            e.run,
 	})
 }

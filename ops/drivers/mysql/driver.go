@@ -101,25 +101,25 @@ func mysqlProbeError(err error) error {
 func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, error) {
 	db, err := open(req.Connection, req.Credential, req.Dialer)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	rows, err := db.QueryContext(ctx, "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name")
 	if err != nil {
-		return nil, fmt.Errorf("列出数据库失败: %w", err)
+		return nil, mysqlQueryError(fmt.Errorf("列出数据库失败: %w", err))
 	}
 	defer rows.Close()
 	items := []ops.CatalogItem{}
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
-			return nil, err
+			return nil, mysqlQueryError(err)
 		}
 		items = append(items, ops.CatalogItem{Name: name})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	return &ops.Catalog{Level: ops.CatalogLevelDatabases, Items: items}, nil
 }
@@ -127,26 +127,26 @@ func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, e
 func (driver) Tables(ctx context.Context, req ops.DBRequest, database, _ string) (*ops.Catalog, error) {
 	db, err := open(req.Connection, req.Credential, req.Dialer)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	query := fmt.Sprintf("SELECT table_name, COALESCE(table_rows,0) FROM information_schema.tables WHERE table_schema='%s' AND table_type='BASE TABLE' ORDER BY table_name", database)
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("列出表失败: %w", err)
+		return nil, mysqlQueryError(fmt.Errorf("列出表失败: %w", err))
 	}
 	defer rows.Close()
 	items := []ops.CatalogItem{}
 	for rows.Next() {
 		var item ops.CatalogItem
 		if err := rows.Scan(&item.Name, &item.Rows); err != nil {
-			return nil, err
+			return nil, mysqlQueryError(err)
 		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	return &ops.Catalog{Level: ops.CatalogLevelTables, Items: items, Note: "行数为服务端估算"}, nil
 }
@@ -154,14 +154,14 @@ func (driver) Tables(ctx context.Context, req ops.DBRequest, database, _ string)
 func (driver) Columns(ctx context.Context, req ops.DBRequest, database, _ string, table string) (*ops.Catalog, error) {
 	db, err := open(req.Connection, req.Credential, req.Dialer)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	query := fmt.Sprintf("SELECT column_name, column_type, is_nullable FROM information_schema.columns WHERE table_schema='%s' AND table_name='%s' ORDER BY ordinal_position", database, table)
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("列出列失败: %w", err)
+		return nil, mysqlQueryError(fmt.Errorf("列出列失败: %w", err))
 	}
 	defer rows.Close()
 	items := []ops.CatalogItem{}
@@ -169,13 +169,13 @@ func (driver) Columns(ctx context.Context, req ops.DBRequest, database, _ string
 		var item ops.CatalogItem
 		var nullable string
 		if err := rows.Scan(&item.Name, &item.Type, &nullable); err != nil {
-			return nil, err
+			return nil, mysqlQueryError(err)
 		}
 		item.Nullable = strings.EqualFold(nullable, "YES")
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	return &ops.Catalog{Level: ops.CatalogLevelColumns, Items: items, Note: "列定义来自 information_schema"}, nil
 }
@@ -183,14 +183,14 @@ func (driver) Columns(ctx context.Context, req ops.DBRequest, database, _ string
 func (driver) Browse(ctx context.Context, req ops.DBRequest, target ops.BrowseTarget, limit, offset int) (*ops.BrowseResult, error) {
 	db, err := open(req.Connection, req.Credential, req.Dialer)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	query := fmt.Sprintf("SELECT * FROM `%s`.`%s` LIMIT %d OFFSET %d", target.Database, target.Name, limit+1, offset)
 	result, err := ops.RunBoundedQuery(ctx, db, true, query, limit)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	result.Note = fmt.Sprintf("只读浏览，返回 %d 行", len(result.Rows))
 	result.Note = ops.BrowseNote(result.Note, result, limit)
@@ -200,17 +200,17 @@ func (driver) Browse(ctx context.Context, req ops.DBRequest, target ops.BrowseTa
 func (driver) ReadOnlyQuery(ctx context.Context, req ops.DBRequest, text string) (*ops.BrowseResult, error) {
 	stmt, err := classify(text)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	db, err := open(req.Connection, req.Credential, req.Dialer)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	result, err := ops.RunBoundedQuery(ctx, db, true, stmt, ops.BrowseRowCap)
 	if err != nil {
-		return nil, err
+		return nil, mysqlQueryError(err)
 	}
 	result.Note = fmt.Sprintf("只读查询，最多返回 %d 行", ops.BrowseRowCap)
 	result.Note = ops.BrowseNote(result.Note, result, ops.BrowseRowCap)
@@ -220,7 +220,7 @@ func (driver) ReadOnlyQuery(ctx context.Context, req ops.DBRequest, text string)
 // Execute runs one statement. classifyExec decides the path; a write is
 // refused here unless the connection's allow-write switch is on.
 func (driver) Execute(ctx context.Context, req ops.DBRequest, text string) (*ops.QueryResult, error) {
-	readOnly, stmt, err := classifyExec(text)
+	readOnly, stmt, err := ops.ClassifyStatement(text, classify)
 	if err != nil {
 		return nil, err
 	}
@@ -231,45 +231,13 @@ func (driver) Execute(ctx context.Context, req ops.DBRequest, text string) (*ops
 		}
 		return &ops.QueryResult{ReadOnly: true, Rows: result, Note: result.Note}, nil
 	}
-	if !req.Connection.AllowWrite() {
-		return nil, fmt.Errorf("%w: 这条连接没有打开「允许写操作」", ops.ErrReadOnly)
-	}
 	db, err := open(req.Connection, req.Credential, req.Dialer)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	result, err := db.ExecContext(ctx, stmt)
-	if err != nil {
-		return nil, mysqlQueryError(err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return nil, &ops.QueryError{Failure: ops.QueryFailureFailed, Err: err}
-	}
-	return &ops.QueryResult{Affected: affected, Note: fmt.Sprintf("写操作完成，影响 %d 行", affected)}, nil
-}
-
-// classifyExec decides whether one statement is a read or a write. It reuses
-// classify for reads; any other single statement (a leading write word, or a
-// read containing INTO/locking/write constructs) is a write candidate. Empty
-// and multi-statement input never reaches the database.
-func classifyExec(text string) (readOnly bool, stmt string, err error) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return false, "", fmt.Errorf("%w: 查询不能为空", ops.ErrInvalid)
-	}
-	if !dbutil.SingleStatement(trimmed) {
-		return false, "", fmt.Errorf("%w: 仅允许单条语句", ops.ErrInvalid)
-	}
-	if len(dbutil.Tokens(trimmed)) == 0 {
-		return false, "", fmt.Errorf("%w: 查询不能为空", ops.ErrInvalid)
-	}
-	if stmt, err := classify(trimmed); err == nil {
-		return true, stmt, nil
-	}
-	return false, trimmed, nil
+	return ops.ExecuteStatement(ctx, db, stmt, req.Connection.AllowWrite(), mysqlQueryError)
 }
 
 func mysqlQueryError(err error) error {
@@ -281,7 +249,7 @@ func mysqlQueryError(err error) error {
 		switch mysqlErr.Number {
 		case 1049:
 			return &ops.QueryError{Failure: ops.QueryFailureDatabase, Err: err}
-		case 1044, 1142:
+		case 1044, 1045, 1142:
 			return &ops.QueryError{Failure: ops.QueryFailurePermission, Err: err}
 		case 1064:
 			return &ops.QueryError{Failure: ops.QueryFailureSyntax, Err: err}

@@ -243,6 +243,14 @@ func TestTaskValidation(t *testing.T) {
 	}
 }
 
+func TestOpListMatchesValid(t *testing.T) {
+	for _, word := range strings.Split(OpList, "|") {
+		if !Op(word).Valid() {
+			t.Fatalf("usage word %q is not accepted by Valid", word)
+		}
+	}
+}
+
 func TestRunCatalogLevels(t *testing.T) {
 	for _, level := range []ops.CatalogLevel{ops.CatalogLevelDatabases, ops.CatalogLevelTables, ops.CatalogLevelColumns} {
 		*fakeDBInstance = fakeDB{}
@@ -320,6 +328,17 @@ func TestRunQueryFailureCodes(t *testing.T) {
 		if receipt.OK || receipt.Error == nil || receipt.Error.Code != tc.code {
 			t.Fatalf("查询错误 %v 的回执 = %+v, want %s", tc.err, receipt, tc.code)
 		}
+	}
+}
+
+func TestRunCatalogFailureIsNamed(t *testing.T) {
+	*fakeDBInstance = fakeDB{err: &ops.QueryError{Failure: ops.QueryFailureDatabase}}
+	task := dbTask(t, ops.KindPostgres)
+	task.Op = OpCatalog
+	task.Catalog = &CatalogRequest{Level: ops.CatalogLevelDatabases}
+	receipt := Run(context.Background(), task, directDialer())
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != CodeDatabaseMissing {
+		t.Fatalf("目录的库不存在没有点名: %+v", receipt)
 	}
 }
 

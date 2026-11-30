@@ -42,6 +42,24 @@ func RunBoundedQuery(ctx context.Context, db *sql.DB, readOnly bool, stmt string
 	return readRows(rows, limit)
 }
 
+// ExecuteStatement runs one already-classified write. The caller's connection
+// decides whether the write is allowed; this helper performs the statement and
+// maps a driver error through classifyErr. A read never enters here.
+func ExecuteStatement(ctx context.Context, db *sql.DB, stmt string, allowWrite bool, classifyErr func(error) error) (*QueryResult, error) {
+	if !allowWrite {
+		return nil, fmt.Errorf("%w: 这条连接没有打开「允许写操作」", ErrReadOnly)
+	}
+	result, err := db.ExecContext(ctx, stmt)
+	if err != nil {
+		return nil, classifyErr(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, &QueryError{Failure: QueryFailureFailed, Err: err}
+	}
+	return &QueryResult{Affected: affected, Note: fmt.Sprintf("写操作完成，影响 %d 行", affected)}, nil
+}
+
 // BrowseNote appends the standard truncation notes to note.
 func BrowseNote(note string, result *BrowseResult, limit int) string {
 	if result.RowsTruncated {

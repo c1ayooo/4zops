@@ -199,8 +199,8 @@ ops.RegisterDBDriver(postgres.Driver())
 
 ## 已知限制
 
-- 数据库的目录、浏览、查询与写操作已实现；查询历史、写开关审计与接口落在外壳（case 目录
-  的 `.ops/query-history.jsonl` 与 `.ops/write-switches.jsonl`）。SFTP 上传下载、SSH 终端
+- 数据库的目录、浏览、查询与写操作已实现；查询历史与接口落在外壳（case 目录的
+  `.ops/query-history.jsonl`），写开关的每次切换记在连接台账行内。SFTP 上传下载、SSH 终端
   交互流与前端尚未实现。
 - 协议库不提供封存与直连代理实现；`Sealer` 与 `Dialer` 必须由使用方注入。`ops/proxydial`
   是可选包，支持明文 HTTP CONNECT，不支持 HTTPS 代理 TLS 与 SOCKS。
