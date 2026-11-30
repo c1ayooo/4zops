@@ -4,22 +4,23 @@
 操作永远在承载运行的节点上执行，目标看到的是节点的出口地址；凭据只在封存台账与节点执行体的
 内存里存在，控制台的接口面永远不回显。
 
-第一版三类通道：SSH 终端、数据库客户端、SFTP 文件上传下载。本仓当前是协议库这一层：连接
-模型、唯一一份校验、封存与拨号接口、SSH 客户端；数据库客户端、文件传输、节点执行体与前端
-在后续工单里加。
+第一版三类通道：SSH 终端、数据库客户端、SFTP 文件上传下载。本仓现在有协议库（连接模型、
+唯一一份校验、封存与拨号接口、SSH 与数据库半边、探测执行体）和引擎适配 `extension/`
+（节点执行体装配）；SSH 终端交互流、文件传输与前端在后续工单里加。
 
 ## 在 4zrcin 里的位置
 
-- 外壳 [4zrcin](https://github.com/c1ayooo/4zrcin) 只 import `ops/`：连接台账、封存、范围检查、
-  指令通道与页面都建立在它的连接模型、校验和 SSH 客户端上。
-- 引擎 cyber-harness 经 `extension/` 装配节点侧执行体。协议库不依赖 harness；`extension/`
-  才依赖引擎 fork，并用 `replace` 指向同级检出的 `../cyber-harness`。本仓还没有 `extension/`。
+- 外壳 [4zrcin](https://github.com/c1ayooo/4zrcin) 只 import `ops/...`：连接台账、封存、范围
+  检查、指令通道与页面都建立在它的连接模型、校验、SSH/数据库客户端和探测执行体上。
+- 引擎 cyber-harness 经 `extension/` 装配节点执行体（`ops` 命令）。协议库源码不依赖
+  harness；`extension/` 才依赖引擎 fork，并用 `replace` 指向同级检出的 `../cyber-harness`。
 - 前端在 4zweb 的「远程操作」页签里，不进这个模块。
 
 ## 目录结构
 
 ```text
-ops/                    协议库，只依赖标准库、golang.org/x/crypto/ssh 与 github.com/pkg/sftp
+ops/                    协议库，只依赖标准库、golang.org/x/crypto/ssh、github.com/pkg/sftp
+                        与必要的数据库驱动
   connection.go         连接模型（类型、主机、端口、用户名、认证、库名、指纹、来源、写开关、修订号）
   credential.go         凭据块与凭据校验
   errors.go             错误分类与字段错误
@@ -28,17 +29,24 @@ ops/                    协议库，只依赖标准库、golang.org/x/crypto/ssh
   directory.go          带预算的 SFTP 目录读取
   key.go                ed25519 密钥对生成
   revision.go           修订号冲突判定
+  db.go / db_rows.go    数据库目录、浏览、只读查询与版本探测
+  probe/                节点侧执行体核心：Task/Receipt、封闭操作词、错误码
+  drivers/              五种数据库驱动（按类型注册）与一次性全量注册入口
+  proxydial/            可选 HTTP CONNECT 拨号器
+  internal/dbutil/      SQL 词法助手
   internal/sshtest/     测试用的本机回环 SSH/SFTP 假服务，不执行任何命令
+extension/              引擎适配：把 ops 命令装进节点的操作员命令通道（依赖引擎 fork）
 docs/                   能力范围、接口与已知限制
 ```
 
 ## 构建与测试
 
 ```sh
-go build ./...
+go build ./...          # extension/ 需要同级检出的 ../cyber-harness
+go build ./ops/...      # 协议库单独构建，不需要引擎
 go vet ./...
 go test ./...
-go test -race ./...   # 需要 C 工具链
+go test -race ./...     # 需要 C 工具链
 ```
 
 测试用本机临时生成的密钥与回环假服务，不需要外部 SSH 服务，也不使用任何真实凭据或真实主机。

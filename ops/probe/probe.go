@@ -1,4 +1,4 @@
-// Package exec is the node-side executor core for the ops channels. It takes
+// Package probe is the node-side executor core for the ops channels. It takes
 // one validated task, runs it with the protocol library, and returns one
 // receipt. It imports no harness: the engine extension wraps it for the node's
 // command registry and the launcher calls it for the directive channel.
@@ -6,7 +6,7 @@
 // The task is the only place a plaintext credential lives on the node, and it
 // dies with the task: the command deletes the ticket file before running, and
 // the receipt never carries it.
-package exec
+package probe
 
 import (
 	"context"
@@ -27,6 +27,12 @@ const OpProbe Op = "probe"
 
 // Valid reports whether o is one of the task words.
 func (o Op) Valid() bool { return o == OpProbe }
+
+// ControlSessionTitle marks the operator control session the console opens for
+// a probe. The engine adapter only runs the command from that session, so the
+// model's own bash session cannot drive the executor around the control
+// plane's scope check.
+const ControlSessionTitle = "4zrcin ops probe"
 
 // Credential is the task's secret block. It spells the fields out because the
 // protocol library's Credential refuses JSON serialization; the task file or
@@ -92,24 +98,25 @@ func (t Task) connection() (ops.Connection, error) {
 // Receipt error codes. The node executor names every failure it can, and the
 // control plane adds scope_denied / node_unsupported around it.
 const (
-	CodeInvalid           = "invalid"
-	CodeAuth              = "auth_failed"
-	CodeNetwork           = "network"
-	CodeTimeout           = "timeout"
-	CodeTrustChanged      = "trust_changed"
-	CodeUnsupportedKind   = "unsupported_kind"
-	CodeUnsupportedOp     = "unsupported_op"
-	CodeDriverMissing     = "driver_missing"
-	CodeExpired           = "expired"
-	CodeProbeFailed       = "probe_failed"
-	CodeNodeUnsupported   = "node_unsupported"
-	CodeCredentialMissing = "credential_error"
+	CodeInvalid         = "invalid"
+	CodeAuth            = "auth_failed"
+	CodeNetwork         = "network"
+	CodeTimeout         = "timeout"
+	CodeTrustChanged    = "trust_changed"
+	CodeUnsupportedKind = "unsupported_kind"
+	CodeUnsupportedOp   = "unsupported_op"
+	CodeDriverMissing   = "driver_missing"
+	CodeExpired         = "expired"
+	CodeProbeFailed     = "probe_failed"
+	CodeNodeUnsupported = "node_unsupported"
 )
 
-// Trust values on a successful SSH probe.
+// Trust is the SSH trust state a successful probe reports.
+type Trust string
+
 const (
-	TrustFirstTrust = "first_trust"
-	TrustTrusted    = "trusted"
+	TrustFirstTrust Trust = "first_trust"
+	TrustTrusted    Trust = "trusted"
 )
 
 // ReceiptError names why a task did not succeed.
@@ -124,7 +131,7 @@ type Receipt struct {
 	Op          Op            `json:"op,omitempty"`
 	OK          bool          `json:"ok"`
 	Fingerprint string        `json:"fingerprint,omitempty"`
-	Trust       string        `json:"trust,omitempty"`
+	Trust       Trust         `json:"trust,omitempty"`
 	Version     string        `json:"version,omitempty"`
 	Error       *ReceiptError `json:"error,omitempty"`
 }
@@ -150,7 +157,7 @@ func Run(ctx context.Context, task Task, dialer ops.Dialer) Receipt {
 	if connection.Kind() == ops.KindSSH {
 		fingerprint, err := ops.Probe(ctx, dialer, connection)
 		if err != nil {
-			return failed(receipt, sshFailureCode(err), failureMessage(err))
+			return failed(receipt, sshFailureCode(err), err.Error())
 		}
 		receipt.OK = true
 		receipt.Fingerprint = fingerprint
@@ -167,14 +174,14 @@ func Run(ctx context.Context, task Task, dialer ops.Dialer) Receipt {
 			receipt.OK = false
 			receipt.Fingerprint = ""
 			receipt.Trust = ""
-			return failed(receipt, sshFailureCode(err), failureMessage(err))
+			return failed(receipt, sshFailureCode(err), err.Error())
 		}
 		client.Close()
 		return receipt
 	}
 	version, err := ops.ProbeDatabase(ctx, ops.DBRequest{Connection: connection, Credential: credential, Dialer: dialer})
 	if err != nil {
-		return failed(receipt, databaseFailureCode(err), failureMessage(err))
+		return failed(receipt, databaseFailureCode(err), err.Error())
 	}
 	receipt.OK = true
 	receipt.Version = version
@@ -183,7 +190,7 @@ func Run(ctx context.Context, task Task, dialer ops.Dialer) Receipt {
 
 func failed(receipt Receipt, code, message string) Receipt {
 	receipt.OK = false
-	receipt.Error = &ReceiptError{Code: code, Message: clip(message)}
+	receipt.Error = &ReceiptError{Code: code, Message: Clip(message, 512)}
 	return receipt
 }
 
@@ -199,6 +206,8 @@ func sshFailureCode(err error) string {
 		return CodeTimeout
 	case errors.Is(err, ops.ErrTrust):
 		return CodeTrustChanged
+	case errors.Is(err, ops.ErrUnsupported):
+		return CodeUnsupportedKind
 	default:
 		return CodeProbeFailed
 	}
@@ -227,18 +236,15 @@ func databaseFailureCode(err error) string {
 	return CodeProbeFailed
 }
 
-func failureMessage(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-func clip(message string) string {
+// Clip trims a message and caps it at max runes, appending an ellipsis.
+func Clip(message string, max int) string {
 	message = strings.TrimSpace(message)
+	if max <= 0 {
+		return message
+	}
 	runes := []rune(message)
-	if len(runes) > 512 {
-		return string(runes[:512]) + "…"
+	if len(runes) > max {
+		return string(runes[:max]) + "…"
 	}
 	return message
 }

@@ -159,14 +159,18 @@ unwrap 到 `ErrInvalid`。
   `SHOW server_version`、SQL Server `SELECT @@VERSION` 首行、Redis `INFO server`、MongoDB
   `buildInfo`）。失败是 `*ProbeError`，`Failure` 为 auth/network/timeout/unsupported/failed，
   节点执行体据此点名原因。
-- `extension/exec` 是节点侧执行体核心：`Task`（request_id、op、not_after、connection、
+- `ops/probe` 是节点侧执行体核心：`Task`（request_id、op、not_after、connection、
   credential）与 `Receipt`（ok、fingerprint、trust、version、error{code,message}）。操作词表
   目前只有 `probe`，后续操作扩这张表。SSH 探测先取指纹：无记录时 `trust=first_trust` 且不
   发凭据；已有记录且匹配时再拨号验证认证，`trust=trusted`；指纹变化返回 `trust_changed`。
 - `extension/` 是引擎适配：贡献一个不在模型发现里的 `ops` 命令（`ops probe --task <file>`），
-  任务票据在运行前删除。隧道节点由启动器的指令循环直接调用 `extension/exec`。
-- `extension/drivers` 注册五种数据库驱动；协议库本身仍不 import 驱动。
-- 凭据只在任务票据/指令体与执行体内存里：票据 0600、一次性；回执不含凭据。
+  只接受控制面用 `4zrcin ops probe` 标题打开的会话（模型的 bash 会话不进）；任务票据在运行前
+  删除。隧道节点由启动器的指令循环直接调用 `ops/probe`。
+- `ops/drivers` 注册五种数据库驱动；协议库本身仍不 import 驱动。
+- 凭据交接（V2）：本地/直连节点由控制面在 case 目录写一次性任务票据（0600，执行体读后即删）；
+  隧道节点把同一个 `Task` 放在认证的指令体里（`/node/next` → `/node/ops-result`）。
+- 节点出网（V1）：本地/直连节点的命令执行体从引擎的 egress endpoint 构造 `proxydial`
+  （HTTP CONNECT）或在没有代理时直连；隧道启动器没有自己的代理配置，探测从节点主机网络直连。
 
 ## 支持的数据库类型与认证方式
 

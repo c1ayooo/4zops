@@ -141,4 +141,7 @@ func TestProbeErrorClassification(t *testing.T) {
 	if err := mysqlProbeError(&net.OpError{Op: "dial", Err: errors.New("refused")}); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureNetwork {
 		t.Fatalf("网络失败没有分类: %v", err)
 	}
+	if err := mysqlProbeError(errors.New("server said no")); !errors.As(err, &probeErr) || probeErr.Failure != ops.ProbeFailureFailed {
+		t.Fatalf("未知错误被误报为网络失败: %v", err)
+	}
 }

@@ -12,32 +12,33 @@ import (
 	"testing"
 
 	"github.com/chainreactors/cyber/core/egress"
+	procbus "github.com/chainreactors/cyber/core/proc"
 	coretool "github.com/chainreactors/cyber/core/tool"
 
-	"github.com/c1ayooo/4zops/extension/exec"
 	"github.com/c1ayooo/4zops/internal/sshtest"
 	"github.com/c1ayooo/4zops/ops"
+	"github.com/c1ayooo/4zops/ops/probe"
 )
 
-func sshTask(t *testing.T, fixture *sshtest.Server) exec.Task {
+func sshTask(t *testing.T, fixture *sshtest.Server) probe.Task {
 	t.Helper()
 	host, port, err := net.SplitHostPort(fixture.Address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p, _ := strconv.Atoi(port)
-	return exec.Task{
+	return probe.Task{
 		RequestID: "ext-probe-1",
-		Op:        exec.OpProbe,
+		Op:        probe.OpProbe,
 		Connection: ops.ConnectionSpec{
 			Kind: ops.KindSSH, Host: host, Port: p, Username: "fixture",
 			Auth: ops.AuthPassword, Source: ops.Source{Kind: ops.SourceManual, Operator: "fixture"},
 		},
-		Credential: exec.Credential{Password: fixture.Password},
+		Credential: probe.Credential{Password: fixture.Password},
 	}
 }
 
-func runCommand(t *testing.T, args ...string) (exec.Receipt, string) {
+func runCommand(t *testing.T, args ...string) (probe.Receipt, string) {
 	t.Helper()
 	e := &Extension{endpoint: egress.Disabled()}
 	var out bytes.Buffer
@@ -45,7 +46,7 @@ func runCommand(t *testing.T, args ...string) (exec.Receipt, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var receipt exec.Receipt
+	var receipt probe.Receipt
 	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil {
 		t.Fatalf("回执不是 JSON: %v (%q)", err, out.String())
 	}
@@ -64,7 +65,7 @@ func TestCommandRunsTaskAndDeletesTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, output := runCommand(t, "probe", "--task", path)
-	if !receipt.OK || receipt.Fingerprint != fixture.Fingerprint || receipt.Trust != exec.TrustFirstTrust {
+	if !receipt.OK || receipt.Fingerprint != fixture.Fingerprint || receipt.Trust != probe.TrustFirstTrust {
 		t.Fatalf("回执不对: %+v", receipt)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -81,7 +82,7 @@ func TestCommandRemovesTicketBeforeItCanRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, _ := runCommand(t, "probe", "--task", path)
-	if receipt.OK || receipt.Error == nil || receipt.Error.Code != exec.CodeInvalid {
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
 		t.Fatalf("坏任务没有点名: %+v", receipt)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -89,10 +90,25 @@ func TestCommandRemovesTicketBeforeItCanRun(t *testing.T) {
 	}
 }
 
+func TestCommandRejectsNonControlSession(t *testing.T) {
+	e := &Extension{endpoint: egress.Disabled(), sessions: procbus.NewManager()}
+	var out bytes.Buffer
+	if _, err := e.run(context.Background(), &coretool.Execution{ID: "model-session", Stdout: &out}); err != nil {
+		t.Fatal(err)
+	}
+	var receipt probe.Receipt
+	if err := json.Unmarshal(out.Bytes(), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
+		t.Fatalf("非控制会话没有被拒绝: %+v", receipt)
+	}
+}
+
 func TestCommandRejectsMissingArguments(t *testing.T) {
 	for _, args := range [][]string{{}, {"probe"}, {"probe", "--task"}} {
 		receipt, _ := runCommand(t, args...)
-		if receipt.OK || receipt.Error == nil || receipt.Error.Code != exec.CodeInvalid {
+		if receipt.OK || receipt.Error == nil || receipt.Error.Code != probe.CodeInvalid {
 			t.Fatalf("参数 %v 没有点名: %+v", args, receipt)
 		}
 	}

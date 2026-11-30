@@ -91,7 +91,11 @@ func mysqlProbeError(err error) error {
 			return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
 		}
 	}
-	return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return &ops.ProbeError{Failure: ops.ProbeFailureNetwork, Err: err}
+	}
+	return &ops.ProbeError{Failure: ops.ProbeFailureFailed, Err: err}
 }
 
 func (driver) Databases(ctx context.Context, req ops.DBRequest) (*ops.Catalog, error) {

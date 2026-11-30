@@ -18,10 +18,11 @@ import (
 
 	"github.com/chainreactors/cyber/core/egress"
 	"github.com/chainreactors/cyber/core/extension"
+	procbus "github.com/chainreactors/cyber/core/proc"
 	coretool "github.com/chainreactors/cyber/core/tool"
 
-	"github.com/c1ayooo/4zops/extension/drivers"
-	"github.com/c1ayooo/4zops/extension/exec"
+	"github.com/c1ayooo/4zops/ops/drivers"
+	"github.com/c1ayooo/4zops/ops/probe"
 	"github.com/c1ayooo/4zops/ops/proxydial"
 )
 
@@ -32,6 +33,7 @@ type Config struct{}
 // Extension contributes the ops command.
 type Extension struct {
 	endpoint egress.Endpoint
+	sessions procbus.Sessions
 }
 
 // New builds the extension and installs the database drivers the executor
@@ -49,7 +51,12 @@ func (e *Extension) Load(scope *extension.Scope) error {
 	if err != nil {
 		return err
 	}
+	sessions, err := extension.Use[procbus.Sessions](scope)
+	if err != nil {
+		return err
+	}
 	e.endpoint = endpoint
+	e.sessions = sessions
 	return extension.Add(scope, coretool.Command{
 		Name:           CommandName,
 		Usage:          "Usage: ops probe --task <file>",
@@ -61,16 +68,28 @@ func (e *Extension) Load(scope *extension.Scope) error {
 func (e *Extension) Close(context.Context) error { return nil }
 
 func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any, error) {
+	// Only the console's dedicated control session may drive the executor. The
+	// model's bash session shares the command registry but not this title, so
+	// it cannot run a probe around the control plane's scope check.
+	if e.sessions != nil {
+		info, ok := e.sessions.Get(execution.ID)
+		if !ok || info.Name != probe.ControlSessionTitle {
+			writeReceipt(execution.Stdout, probe.Receipt{
+				Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "不是控制面打开的探测会话"},
+			})
+			return nil, nil
+		}
+	}
 	args := execution.Args
 	if len(args) == 0 {
-		writeReceipt(execution.Stdout, exec.Receipt{
-			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "用法：ops probe --task <file>"},
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops probe --task <file>"},
 		})
 		return nil, nil
 	}
-	if args[0] != string(exec.OpProbe) {
-		writeReceipt(execution.Stdout, exec.Receipt{
-			Error: &exec.ReceiptError{Code: exec.CodeUnsupportedOp, Message: "用法：ops probe --task <file>"},
+	if args[0] != string(probe.OpProbe) {
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeUnsupportedOp, Message: "用法：ops probe --task <file>"},
 		})
 		return nil, nil
 	}
@@ -78,21 +97,21 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 	fs.SetOutput(io.Discard)
 	taskPath := fs.String("task", "", "任务文件路径（0600，一次性）")
 	if err := fs.Parse(args[1:]); err != nil || *taskPath == "" || fs.NArg() > 0 {
-		writeReceipt(execution.Stdout, exec.Receipt{
-			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "用法：ops probe --task <file>"},
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "用法：ops probe --task <file>"},
 		})
 		return nil, nil
 	}
 	info, err := os.Stat(*taskPath)
 	if err != nil {
-		writeReceipt(execution.Stdout, exec.Receipt{
-			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件无法读取"},
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "任务文件无法读取"},
 		})
 		return nil, nil
 	}
 	if info.Size() > 1<<20 {
-		writeReceipt(execution.Stdout, exec.Receipt{
-			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件过大"},
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "任务文件过大"},
 		})
 		return nil, nil
 	}
@@ -101,28 +120,28 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 	// cannot replay an operation that may have executed.
 	_ = os.Remove(*taskPath)
 	if err != nil {
-		writeReceipt(execution.Stdout, exec.Receipt{
-			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件无法读取"},
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "任务文件无法读取"},
 		})
 		return nil, nil
 	}
-	var task exec.Task
+	var task probe.Task
 	if err := json.Unmarshal(raw, &task); err != nil {
-		writeReceipt(execution.Stdout, exec.Receipt{
-			Error: &exec.ReceiptError{Code: exec.CodeInvalid, Message: "任务文件不是合法 JSON"},
+		writeReceipt(execution.Stdout, probe.Receipt{
+			Error: &probe.ReceiptError{Code: probe.CodeInvalid, Message: "任务文件不是合法 JSON"},
 		})
 		return nil, nil
 	}
 	dialer, err := proxydial.New(e.proxyURL())
 	if err != nil {
-		writeReceipt(execution.Stdout, exec.Receipt{
+		writeReceipt(execution.Stdout, probe.Receipt{
 			RequestID: task.RequestID,
 			Op:        task.Op,
-			Error:     &exec.ReceiptError{Code: exec.CodeNetwork, Message: "节点出网代理不可用：" + err.Error()},
+			Error:     &probe.ReceiptError{Code: probe.CodeNetwork, Message: "节点出网代理不可用：" + err.Error()},
 		})
 		return nil, nil
 	}
-	writeReceipt(execution.Stdout, exec.Run(ctx, task, dialer))
+	writeReceipt(execution.Stdout, probe.Run(ctx, task, dialer))
 	return nil, nil
 }
 
@@ -133,7 +152,7 @@ func (e *Extension) proxyURL() string {
 	return e.endpoint.ProxyURL()
 }
 
-func writeReceipt(w io.Writer, receipt exec.Receipt) {
+func writeReceipt(w io.Writer, receipt probe.Receipt) {
 	if w == nil {
 		return
 	}
