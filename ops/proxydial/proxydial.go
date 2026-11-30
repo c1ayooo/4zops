@@ -125,13 +125,10 @@ type bufferedConn struct {
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
 func readConnectResponse(reader *bufio.Reader) (int, error) {
-	line, err := reader.ReadString('\n')
+	headBytes := 0
+	line, err := readHeadLine(reader, &headBytes)
 	if err != nil {
-		return 0, fmt.Errorf("读取代理响应失败: %w", err)
-	}
-	headBytes := len(line)
-	if headBytes > maxProxyHeadBytes {
-		return 0, errors.New("代理响应头过大")
+		return 0, err
 	}
 	parts := strings.Fields(strings.TrimSpace(line))
 	if len(parts) < 2 || !strings.HasPrefix(parts[0], "HTTP/") {
@@ -142,16 +139,33 @@ func readConnectResponse(reader *bufio.Reader) (int, error) {
 		return 0, fmt.Errorf("代理响应状态码异常: %q", strings.TrimSpace(line))
 	}
 	for {
-		header, err := reader.ReadString('\n')
+		header, err := readHeadLine(reader, &headBytes)
 		if err != nil {
-			return 0, fmt.Errorf("读取代理响应头失败: %w", err)
-		}
-		headBytes += len(header)
-		if headBytes > maxProxyHeadBytes {
-			return 0, errors.New("代理响应头过大")
+			return 0, err
 		}
 		if strings.TrimSpace(header) == "" {
 			return status, nil
+		}
+	}
+}
+
+// readHeadLine reads one header line without letting a hostile proxy grow the
+// buffer past maxProxyHeadBytes. ReadSlice bounds each chunk; the budget bounds
+// the whole head.
+func readHeadLine(reader *bufio.Reader, total *int) (string, error) {
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		line = append(line, chunk...)
+		*total += len(chunk)
+		if *total > maxProxyHeadBytes {
+			return "", errors.New("代理响应头过大")
+		}
+		if err == nil {
+			return string(line), nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return "", fmt.Errorf("读取代理响应失败: %w", err)
 		}
 	}
 }

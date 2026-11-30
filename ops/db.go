@@ -116,6 +116,11 @@ func (r DBRequest) ConnectionTo(database string) (Connection, error) {
 // DBDriver is the database half of a connection kind. Driver packages register
 // one implementation per kind; the core package imports none, so a build that
 // omits a driver simply cannot use that kind.
+//
+// The methods assume the request passed DBRequest.Validate and the catalog or
+// browse arguments passed the dispatch functions' validation. Those functions
+// (Databases/Tables/Columns/Browse/ReadOnlyQuery) are the intended entry
+// points; call a driver directly only with the same validation.
 type DBDriver interface {
 	Kind() Kind
 	Databases(ctx context.Context, req DBRequest) (*Catalog, error)
@@ -178,7 +183,7 @@ var (
 	mssqlIdentRE    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]{0,127}$`)
 	mongoDBRE       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	mongoCollRE     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
-	redisDBRE       = regexp.MustCompile(`^[0-9]{1,3}$`)
+	redisDBRE       = regexp.MustCompile(`^(?:db)?([0-9]{1,3})$`)
 )
 
 // ValidateDatabaseName checks one kind's database-name rule. An empty name
@@ -211,11 +216,12 @@ func ValidateDatabaseName(kind Kind, name string) error {
 			return fieldErr("database", "mssql 数据库名必须是字母、数字、下划线或 $，以字母或下划线开头，且不超过 128 个字符（得到 %q）", name)
 		}
 	case KindRedis:
-		if !redisDBRE.MatchString(name) {
-			return fieldErr("database", "redis 的数据库是 0..255 的数字编号（得到 %q）", name)
+		match := redisDBRE.FindStringSubmatch(name)
+		if match == nil {
+			return fieldErr("database", "redis 的数据库是 0..255 的数字编号（可写 db0 形式，得到 %q）", name)
 		}
-		if n, err := strconv.Atoi(name); err != nil || n > 255 {
-			return fieldErr("database", "redis 的数据库是 0..255 的数字编号（得到 %q）", name)
+		if n, err := strconv.Atoi(match[1]); err != nil || n > 255 {
+			return fieldErr("database", "redis 的数据库是 0..255 的数字编号（可写 db0 形式，得到 %q）", name)
 		}
 	case KindMongoDB:
 		if !mongoDBRE.MatchString(name) {

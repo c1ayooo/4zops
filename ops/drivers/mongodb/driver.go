@@ -80,14 +80,20 @@ func (driver) Tables(ctx context.Context, req ops.DBRequest, database, _ string)
 		return nil, fmt.Errorf("列出集合失败: %w", err)
 	}
 	items := make([]ops.CatalogItem, 0, len(names))
+	countsFailed := false
 	for _, name := range names {
 		count, err := client.Database(database).Collection(name).EstimatedDocumentCount(ctx)
 		if err != nil {
 			count = 0
+			countsFailed = true
 		}
 		items = append(items, ops.CatalogItem{Name: name, Rows: count})
 	}
-	return &ops.Catalog{Level: ops.CatalogLevelTables, Items: items, Note: "行数为服务端估算"}, nil
+	catalog := &ops.Catalog{Level: ops.CatalogLevelTables, Items: items, Note: "行数为服务端估算"}
+	if countsFailed {
+		catalog.Note = "行数为服务端估算；部分集合的行数不可用"
+	}
+	return catalog, nil
 }
 
 const columnSample = 50

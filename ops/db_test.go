@@ -148,6 +148,25 @@ func TestDefaultPorts(t *testing.T) {
 	}
 }
 
+func TestConnectionDefaultPort(t *testing.T) {
+	for _, kind := range []Kind{KindMySQL, KindPostgres, KindMSSQL, KindRedis, KindMongoDB} {
+		spec := dbSpec(kind)
+		spec.Port = 0
+		c := mustConnection(t, spec)
+		if c.Port() != 0 || c.DialPort() != DefaultPort(kind) {
+			t.Fatalf("%s 默认端口不对: port=%d dial=%d", kind, c.Port(), c.DialPort())
+		}
+		if !strings.HasSuffix(c.Address(), fmt.Sprintf(":%d", DefaultPort(kind))) {
+			t.Fatalf("%s 拨号地址没有用默认端口: %q", kind, c.Address())
+		}
+	}
+	ssh := manualSpec()
+	ssh.Port = 0
+	if _, err := NewConnection(ssh); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("SSH 接受了 0 端口: %v", err)
+	}
+}
+
 func TestKindIsDatabase(t *testing.T) {
 	for _, kind := range []Kind{KindMySQL, KindPostgres, KindMSSQL, KindRedis, KindMongoDB} {
 		if !kind.IsDatabase() {
@@ -176,6 +195,7 @@ func TestDatabaseNameValidation(t *testing.T) {
 		{KindMSSQL, strings.Repeat("a", 128)},
 		{KindRedis, "0"},
 		{KindRedis, "255"},
+		{KindRedis, "db3"},
 		{KindMongoDB, "app-1"},
 		{KindMongoDB, "a_b"},
 	} {
@@ -199,6 +219,7 @@ func TestDatabaseNameValidation(t *testing.T) {
 		{KindRedis, "abc"},
 		{KindRedis, "-1"},
 		{KindRedis, "256"},
+		{KindRedis, "db256"},
 		{KindMongoDB, "a.b"},
 		{KindMongoDB, "a/b"},
 		{KindMongoDB, strings.Repeat("a", 65)},

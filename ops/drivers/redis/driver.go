@@ -52,7 +52,7 @@ func resolveDB(c ops.Connection, target string) (int, error) {
 	if err := ops.ValidateDatabaseName(ops.KindRedis, value); err != nil {
 		return 0, err
 	}
-	db, err := strconv.Atoi(value)
+	db, err := strconv.Atoi(strings.TrimPrefix(value, "db"))
 	if err != nil {
 		return 0, fmt.Errorf("redis 数据库编号无效: %w", err)
 	}
@@ -102,6 +102,8 @@ func (driver) Browse(ctx context.Context, req ops.DBRequest, target ops.BrowseTa
 	client := clientFor(req.Connection, req.Credential, req.Dialer, db)
 	defer client.Close()
 	result := &ops.BrowseResult{Columns: []string{"键", "类型", "TTL", "值"}}
+	skipped := 0
+	skippedOffset := 0
 	var cursor uint64
 	for len(result.Rows) < limit {
 		keys, next, err := client.Scan(ctx, cursor, pattern, 100).Result()
@@ -109,20 +111,34 @@ func (driver) Browse(ctx context.Context, req ops.DBRequest, target ops.BrowseTa
 			return nil, fmt.Errorf("扫描键失败: %w", err)
 		}
 		for _, key := range keys {
+			if skippedOffset < offset {
+				skippedOffset++
+				continue
+			}
 			if len(result.Rows) >= limit {
 				result.RowsTruncated = true
 				break
 			}
 			kind, err := client.Type(ctx, key).Result()
 			if err != nil {
+				skipped++
 				continue
 			}
-			value, truncated := ops.TruncateCell(redisSampleValue(ctx, client, key, kind))
+			value, err := redisSampleValue(ctx, client, key, kind)
+			if err != nil {
+				skipped++
+				continue
+			}
+			ttl, err := client.TTL(ctx, key).Result()
+			if err != nil {
+				skipped++
+				continue
+			}
+			text, truncated := ops.TruncateCell(value)
 			if truncated {
 				result.CellsTruncated = true
 			}
-			ttl, _ := client.TTL(ctx, key).Result()
-			result.Rows = append(result.Rows, []string{key, kind, ttlText(ttl), value})
+			result.Rows = append(result.Rows, []string{key, kind, ttlText(ttl), text})
 		}
 		cursor = next
 		if cursor == 0 {
@@ -133,6 +149,12 @@ func (driver) Browse(ctx context.Context, req ops.DBRequest, target ops.BrowseTa
 		result.RowsTruncated = true
 	}
 	result.Note = fmt.Sprintf("SCAN 采样，最多 %d 个键", limit)
+	if offset > 0 {
+		result.Note = fmt.Sprintf("%s；已跳过前 %d 个键（SCAN 顺序不保证稳定）", result.Note, offset)
+	}
+	if skipped > 0 {
+		result.Note = fmt.Sprintf("%s；%d 个键在采样时读取失败，已跳过", result.Note, skipped)
+	}
 	result.Note = ops.BrowseNote(result.Note, result, limit)
 	return result, nil
 }
@@ -171,40 +193,54 @@ func ttlText(ttl time.Duration) string {
 	}
 }
 
-func redisSampleValue(ctx context.Context, client *redisdrv.Client, key, kind string) string {
+func redisSampleValue(ctx context.Context, client *redisdrv.Client, key, kind string) (string, error) {
 	const maxItems = 10
 	switch kind {
 	case "string":
-		value, _ := client.Get(ctx, key).Result()
-		return value
+		return client.Get(ctx, key).Result()
 	case "list":
-		values, _ := client.LRange(ctx, key, 0, maxItems-1).Result()
-		return strings.Join(values, " | ")
+		values, err := client.LRange(ctx, key, 0, maxItems-1).Result()
+		if err != nil {
+			return "", err
+		}
+		return strings.Join(values, " | "), nil
 	case "set":
-		values, _ := client.SRandMemberN(ctx, key, maxItems).Result()
-		return strings.Join(values, " | ")
+		values, err := client.SRandMemberN(ctx, key, maxItems).Result()
+		if err != nil {
+			return "", err
+		}
+		return strings.Join(values, " | "), nil
 	case "zset":
-		values, _ := client.ZRangeWithScores(ctx, key, 0, maxItems-1).Result()
+		values, err := client.ZRangeWithScores(ctx, key, 0, maxItems-1).Result()
+		if err != nil {
+			return "", err
+		}
 		parts := make([]string, 0, len(values))
 		for _, item := range values {
 			parts = append(parts, fmt.Sprintf("%v(%v)", item.Member, item.Score))
 		}
-		return strings.Join(parts, " | ")
+		return strings.Join(parts, " | "), nil
 	case "hash":
-		pairs, _, _ := client.HScan(ctx, key, 0, "*", maxItems).Result()
+		pairs, _, err := client.HScan(ctx, key, 0, "*", maxItems).Result()
+		if err != nil {
+			return "", err
+		}
 		parts := make([]string, 0, maxItems)
 		for i := 0; i+1 < len(pairs) && len(parts) < maxItems; i += 2 {
 			parts = append(parts, pairs[i]+"="+pairs[i+1])
 		}
-		return strings.Join(parts, " | ")
+		return strings.Join(parts, " | "), nil
 	case "stream":
-		messages, _ := client.XRangeN(ctx, key, "-", "+", maxItems).Result()
+		messages, err := client.XRangeN(ctx, key, "-", "+", maxItems).Result()
+		if err != nil {
+			return "", err
+		}
 		parts := make([]string, 0, len(messages))
 		for _, message := range messages {
 			parts = append(parts, message.ID)
 		}
-		return strings.Join(parts, " | ")
+		return strings.Join(parts, " | "), nil
 	default:
-		return "(" + kind + " 类型，值不采样)"
+		return "(" + kind + " 类型，值不采样)", nil
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,13 +15,22 @@ import (
 )
 
 type recordingDialer struct {
+	mu   sync.Mutex
 	addr string
 	err  error
 }
 
 func (d *recordingDialer) DialContext(_ context.Context, _ string, addr string) (net.Conn, error) {
+	d.mu.Lock()
 	d.addr = addr
+	d.mu.Unlock()
 	return nil, d.err
+}
+
+func (d *recordingDialer) Addr() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.addr
 }
 
 func testConnection(t *testing.T) ops.Connection {
@@ -56,8 +66,8 @@ func TestInjectedDialerIsUsed(t *testing.T) {
 	if err := client.Ping(ctx, nil); err == nil {
 		t.Fatal("注入的拨号器返回错误，Ping 却成功了")
 	}
-	if dialer.addr != c.Address() {
-		t.Fatalf("注入拨号器没有拿到目标地址: %q", dialer.addr)
+	if dialer.Addr() != c.Address() {
+		t.Fatalf("注入拨号器没有拿到目标地址: %q", dialer.Addr())
 	}
 }
 

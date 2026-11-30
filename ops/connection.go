@@ -170,9 +170,19 @@ func NewConnection(spec ConnectionSpec) (Connection, error) {
 	}, nil
 }
 
-func (c Connection) Kind() Kind          { return c.kind }
-func (c Connection) Host() string        { return c.host }
-func (c Connection) Port() int           { return c.port }
+func (c Connection) Kind() Kind   { return c.kind }
+func (c Connection) Host() string { return c.host }
+func (c Connection) Port() int    { return c.port }
+
+// DialPort returns the port used to dial: the explicit port, or the kind's
+// default when the connection left it zero. SSH has no default.
+func (c Connection) DialPort() int {
+	if c.port != 0 {
+		return c.port
+	}
+	return DefaultPort(c.kind)
+}
+
 func (c Connection) Username() string    { return c.username }
 func (c Connection) Auth() Auth          { return c.auth }
 func (c Connection) Database() string    { return c.database }
@@ -180,7 +190,7 @@ func (c Connection) Fingerprint() string { return c.fingerprint }
 func (c Connection) Source() Source      { return c.source }
 func (c Connection) AllowWrite() bool    { return c.allowWrite }
 func (c Connection) Revision() int64     { return c.revision }
-func (c Connection) Address() string     { return net.JoinHostPort(c.host, strconv.Itoa(c.port)) }
+func (c Connection) Address() string     { return net.JoinHostPort(c.host, strconv.Itoa(c.DialPort())) }
 
 // Spec returns the connection as an editable value; pass the result to
 // NewConnection again after changing it.
@@ -247,8 +257,11 @@ func validateConnection(spec ConnectionSpec) error {
 	if err := validateHost(spec.Host); err != nil {
 		return err
 	}
-	if spec.Port < 1 || spec.Port > 65535 {
-		return fieldErr("port", "必须在 1..65535 之间（得到 %d）", spec.Port)
+	if spec.Port < 0 || spec.Port > 65535 {
+		return fieldErr("port", "必须在 0..65535 之间（得到 %d）", spec.Port)
+	}
+	if spec.Port == 0 && !spec.Kind.IsDatabase() {
+		return fieldErr("port", "SSH 连接必须显式指定 1..65535 的端口")
 	}
 	if err := validateAuth(spec.Kind, spec.Auth, rules); err != nil {
 		return err

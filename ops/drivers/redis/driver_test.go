@@ -49,7 +49,7 @@ func TestResolveDB(t *testing.T) {
 	for _, tc := range []struct {
 		target string
 		want   int
-	}{{"", 0}, {"3", 3}, {"255", 255}} {
+	}{{"", 0}, {"3", 3}, {"db3", 3}, {"255", 255}} {
 		got, err := resolveDB(c, tc.target)
 		if err != nil || got != tc.want {
 			t.Fatalf("resolveDB(%q) = %d, %v; want %d", tc.target, got, err, tc.want)

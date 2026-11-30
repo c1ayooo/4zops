@@ -22,7 +22,7 @@ SSH 客户端，以及数据库半边（五种类型的校验、库表目录、�
 | --- | --- |
 | `kind` | `ssh`、`mysql`、`postgres`、`mssql`、`redis`、`mongodb` 之一 |
 | `host` | IP 或 DNS 主机名；拒绝未指定/组播/链路本地地址、控制字符、`host:port`、方括号 IPv6 |
-| `port` | 1..65535，必须显式填写；`DefaultPort(kind)` 给出 3306/5432/1433/6379/27017 供前端预填，模型不静默改端口 |
+| `port` | `1..65535`；数据库类型可填 `0` 表示用 `DefaultPort(kind)`（3306/5432/1433/6379/27017），拨号时 `DialPort`/`Address` 取默认；SSH 必须显式端口 |
 | `username` | `ssh`/`mysql`/`postgres`/`mssql` 必填；`redis`/`mongodb` 可空；≤128，无控制字符 |
 | `auth` | `password` 或 `key`；`key` 只用于 `ssh` |
 | `database` | `ssh` 必须为空；各数据库类型见下节；空表示未指定（服务端级；Redis 空即 0 号库） |
@@ -130,8 +130,9 @@ ops.RegisterDBDriver(postgres.Driver())
   从最多 50 条文档采样顶层字段并注明“采样字段”，集合为空时不编造字段；Redis 没有列层级，
   返回 `ErrUnsupported`。
 - `Browse(ctx, req, BrowseTarget{Database, Schema, Name}, limit, offset)` 读一页：默认 50 行，
-  上限 `BrowseRowCap=200`，单元格上限 `BrowseCellCap=512` 字节；超限时 `RowsTruncated` /
-  `CellsTruncated` 置位并写进 note。Redis 的 `Name` 是键模式（空为 `*`），按 `SCAN` 采样，
+  上限 `BrowseRowCap=200`；单元格保留 `BrowseCellCap=512` 字节，超出追加 `…` 并置
+  `CellsTruncated`；行数超出置 `RowsTruncated`，两种情况都写进 note。Redis 的 `Name` 是键
+  模式（空为 `*`），按 `SCAN` 采样，`offset` 用跳过前 N 个键实现（SCAN 顺序不保证稳定），
   TTL 与值按类型取前 10 项；MongoDB 的 `Name` 是集合，按文档字段并集展示。
 - 标识符只接受简单 ASCII：SQL 是字母/数字/下划线/`$`、以字母或下划线开头；MongoDB 集合还
   允许点和连字符。带路径、引号、反引号、方括号、分号、空白的名字在进入驱动前就被拒。
@@ -143,12 +144,14 @@ ops.RegisterDBDriver(postgres.Driver())
     UPDLOCK/HOLDLOCK/XLOCK/TABLOCKX 等锁提示逐词拒绝；数据库登录本身的只读权限仍是最后一道
     边界。
   - Redis/MongoDB 没有 SQL，返回 `ErrUnsupported`。
-  - 写语句在这个接口的任何路径都不会被执行；“允许写操作”的写路径属于后续的数据库操作工单。
+  - 写语句在这个接口的任何路径都不会被执行；拒绝文案会说明写操作需要连接打开写开关并走
+    写操作接口（“允许写操作”的写路径属于后续的数据库操作工单）。
 
 ### 错误
 
-`ErrDriverMissing`（驱动未注册）、`ErrReadOnly`（非只读查询，带拒绝原因）、`ErrUnsupported`
-（该类型没有这个层级/操作）；字段错误仍是 `*FieldError`，unwrap 到 `ErrInvalid`。
+`ErrDriverMissing`（驱动未注册）、`ErrReadOnly`（非只读查询，带拒绝原因与“写操作需要打开
+写开关”的说明）、`ErrUnsupported`（该类型没有这个层级/操作）；字段错误仍是 `*FieldError`，
+unwrap 到 `ErrInvalid`。
 
 ## 支持的数据库类型与认证方式
 
@@ -157,10 +160,14 @@ ops.RegisterDBDriver(postgres.Driver())
 | `mysql` | 3306 | 口令 | 必填 | 选填；简单标识符 ≤64 |
 | `postgres` | 5432 | 口令 | 必填 | 选填；简单标识符 ≤63 |
 | `mssql` | 1433 | 口令 | 必填 | 选填；简单标识符 ≤128 |
-| `redis` | 6379 | 口令（可为空） | 选填 | 0..255 的数字库号；空即 0 |
+| `redis` | 6379 | 口令（可为空） | 选填 | 0..255 的数字库号（也可写 `db0`）；空即 0 |
 | `mongodb` | 27017 | 口令（可为空） | 选填 | 选填；字母/数字/下划线/连字符 ≤64 |
 
-数据库类型不接受私钥认证。默认端口只是给前端预填，连接模型仍要求显式端口。
+数据库类型不接受私钥认证。默认端口只给前端预填；也可把端口留 0，拨号时取 `DefaultPort`。
+
+真实库验证：`./scripts/verify-db.sh` 用 Docker 起临时 `zrcin-ops02-mysql` /
+`zrcin-ops02-postgres`，跑 `TestRealMySQL` / `TestRealPostgres`，结束后删除容器并检查没有
+残留。平时 `go test` 在 `OPS02_*` 环境变量未设置时跳过这两个用例并说明原因。
 
 ## 已知限制
 
@@ -171,15 +178,18 @@ ops.RegisterDBDriver(postgres.Driver())
   不依赖任何驱动。
 - MySQL 注入拨号器时，每次打开句柄都会在 go-sql-driver 的进程级网络表里注册一个名字（驱动
   没有注销 API）；句柄有界且长生命周期，直连句柄不注册。
+- 连接模型没有 TLS 开关：MySQL/PostgreSQL/SQL Server/Redis 沿用驱动的明文默认
+  （PostgreSQL `sslmode=disable`、SQL Server `encrypt=disable`），MongoDB 反而强制 TLS 且
+  跳过证书校验。需要 TLS 的目标暂不能通过连接字段配置。
 - PostgreSQL 跨库列目录/浏览会为目标库另建连接；MongoDB 以连接里的库作为认证源，查询按参数
   里的库选择。
 - MongoDB 沿用旧客户端：启用 TLS 且跳过证书校验，明文 MongoDB 会连接失败；连接模型暂无 TLS
   开关。
 - SQL Server 没有只读事务：只读屏障是语句分类器，最终边界是数据库登录自身的只读权限。
 - 标识符只支持简单 ASCII；带引号、Unicode 或路径的名字会被拒。目录不做条目上限；浏览行数
-  上限 200、单元格 512 字节。
-- Redis 的键浏览是 `SCAN` 采样（不是快照），每个键的值最多取 10 项；MongoDB 的列是文档采样
-  字段，不是固定 schema。
+  上限 200，单元格保留 512 字节后追加省略号。
+- Redis 的键浏览是 `SCAN` 采样（不是快照），`offset` 靠跳过前 N 个键实现，顺序不保证稳定；
+  每个键的值最多取 10 项。MongoDB 的列是文档采样字段，不是固定 schema。
 - 主机指纹只认 OpenSSH 的 `SHA256:` 格式，不保存 MD5。
 - 目录读取的预算是 1000 条 / 1 MiB / 单包 256 KiB；超出部分不返回。
 - 没有 SSH 跳板、端口转发、代理转发；并发会话上限与空闲超时属于节点执行体。

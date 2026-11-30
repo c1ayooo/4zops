@@ -30,8 +30,9 @@ var (
 	// database kind. The build still works; the operation does not.
 	ErrDriverMissing = errors.New("ops: 数据库驱动未注册")
 	// ErrReadOnly means a query was refused because only read-only statements
-	// may run through this path.
-	ErrReadOnly = errors.New("ops: 只允许只读查询")
+	// may run through this path. Writes need the connection's allow-write
+	// switch and the write path.
+	ErrReadOnly = errors.New("ops: 只允许只读查询（写操作需要连接打开写开关，走写操作接口）")
 	// ErrUnsupported means the connection kind has no such level or operation
 	// (for example tables and columns on Redis).
 	ErrUnsupported = errors.New("ops: 该连接类型不支持这个操作")

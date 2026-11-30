@@ -270,6 +270,9 @@ func classify(text string) (string, error) {
 			return "", fmt.Errorf("%w: 语句包含写操作或锁提示 %s", ops.ErrReadOnly, word)
 		}
 	}
+	if dbutil.ContainsPhrase(tokens, "next", "value") {
+		return "", fmt.Errorf("%w: 语句包含序列推进 NEXT VALUE", ops.ErrReadOnly)
+	}
 	for i, word := range tokens {
 		if word == "for" && i+1 < len(tokens) && tokens[i+1] == "update" {
 			return "", fmt.Errorf("%w: 语句包含加锁子句", ops.ErrReadOnly)

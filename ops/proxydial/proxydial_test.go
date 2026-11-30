@@ -225,6 +225,18 @@ func TestConnectProxyBasicAuth(t *testing.T) {
 	}
 }
 
+func TestReadConnectResponseCapsHeaders(t *testing.T) {
+	normal := "HTTP/1.1 200 Connection established\r\nX-Test: ok\r\n\r\n"
+	status, err := readConnectResponse(bufio.NewReaderSize(strings.NewReader(normal), 1024))
+	if err != nil || status != 200 {
+		t.Fatalf("正常响应解析失败: %d %v", status, err)
+	}
+	huge := "HTTP/1.1 200 Connection established\r\n" + strings.Repeat("X-Long: y\r\n", 2000) + "\r\n"
+	if _, err := readConnectResponse(bufio.NewReaderSize(strings.NewReader(huge), 1024)); err == nil || !strings.Contains(err.Error(), "过大") {
+		t.Fatalf("超大响应头没有被限制: %v", err)
+	}
+}
+
 func TestConnectProxyRejects(t *testing.T) {
 	addr, _, stop := startConnectProxy(t, 403, "", "")
 	defer stop()

@@ -53,6 +53,7 @@ func TestClassifierRejectsWrites(t *testing.T) {
 		"truncate table t",
 		"exec xp_cmdshell 'whoami'",
 		"backup database app to disk='x'",
+		"select next value for dbo.seq",
 		"WITH x AS (DELETE FROM t OUTPUT deleted.*) SELECT * FROM x",
 		"",
 	} {
