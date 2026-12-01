@@ -44,9 +44,15 @@ func clientFor(c ops.Connection, cred ops.Credential, dialer ops.Dialer) (*mongo
 		}
 		opts = opts.SetAuth(auth)
 	}
-	// Authorized tests often hit servers with self-signed certificates; this
-	// matches the old client and is documented as a known limit.
-	opts = opts.SetTLSConfig(&tls.Config{InsecureSkipVerify: true})
+	// The connection's TLS option decides the transport: off dials plaintext,
+	// verify checks the server against the system roots, and skip-verify only
+	// runs when the operator explicitly chose it for a self-signed lab target.
+	switch c.TLS() {
+	case ops.TLSVerify:
+		opts = opts.SetTLSConfig(&tls.Config{})
+	case ops.TLSSkipVerify:
+		opts = opts.SetTLSConfig(&tls.Config{InsecureSkipVerify: true})
+	}
 	if dialer != nil {
 		opts = opts.SetDialer(dialer)
 	}

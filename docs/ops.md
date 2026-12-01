@@ -41,6 +41,7 @@ SSH 客户端、目录级文件操作，以及数据库半边（五种类型的�
 | `fingerprint` | `ssh` 可选，`SHA256:` 加 43 位 base64；数据库类必须为空 |
 | `source` | `fact`（带事实编号）或 `manual`（带操作员），两者互斥 |
 | `allow_write` | 只用于数据库类，默认 `false`；`ssh` 必须为 `false` |
+| `tls` | 只用于 `mongodb`：`off`（默认，直连）、`verify`（校验证书）、`skip-verify`（不校验证书，自签靶场）；其它类型必须为空或 `off`，见下文 |
 | `revision` | ≥0，乐观并发 |
 
 一条连接只有一个类型和一台主机，不存在「既是 SSH 又是数据库」的记录。`Connection` 的字段
@@ -266,6 +267,20 @@ ops.RegisterDBDriver(postgres.Driver())
 
 数据库类型不接受私钥认证。默认端口只给前端预填；也可把端口留 0，拨号时取 `DefaultPort`。
 
+### MongoDB 的 TLS
+
+`tls` 是封闭三值，缺省与 `off` 等价；`NewConnection` 会把空值归一成 `off`，所以旧台账里
+没有这个字段的行载入后就是直连：
+
+| 值 | 行为 |
+| --- | --- |
+| `off`（默认） | 直连，不启用 TLS |
+| `verify` | 启用 TLS，用系统根证书校验证书与主机名（驱动从拨号地址补 `ServerName`） |
+| `skip-verify` | 启用 TLS，但不校验证书；只用于自签证书靶场，必须由操作员显式选中 |
+
+其它数据库类型带非 `off` 的 `tls` 会被点名拒绝（`tls` 字段错误），因为它们驱动侧没有这个
+开关，接受了也不会生效。非法取值同样点名拒绝。
+
 真实库验证：`./scripts/verify-db.sh` 用 Docker 起临时 `zrcin-ops02-mysql` /
 `zrcin-ops02-postgres`，跑 `TestRealMySQL` / `TestRealPostgres`，结束后删除容器并检查没有
 残留。平时 `go test` 在 `OPS02_*` 环境变量未设置时跳过这两个用例并说明原因。
@@ -283,13 +298,11 @@ ops.RegisterDBDriver(postgres.Driver())
   不依赖任何驱动。
 - MySQL 注入拨号器时，每次打开句柄都会在 go-sql-driver 的进程级网络表里注册一个名字（驱动
   没有注销 API）；句柄有界且长生命周期，直连句柄不注册。
-- 连接模型没有 TLS 开关：MySQL/PostgreSQL/SQL Server/Redis 沿用驱动的明文默认
-  （PostgreSQL `sslmode=disable`、SQL Server `encrypt=disable`），MongoDB 反而强制 TLS 且
-  跳过证书校验。需要 TLS 的目标暂不能通过连接字段配置。
+- TLS 选项只覆盖 MongoDB；MySQL/PostgreSQL/SQL Server/Redis 仍沿用驱动的明文默认
+  （PostgreSQL `sslmode=disable`、SQL Server `encrypt=disable`），这些类型需要 TLS 时暂不能
+  通过连接字段配置。
 - PostgreSQL 跨库列目录/浏览会为目标库另建连接；MongoDB 以连接里的库作为认证源，查询按参数
   里的库选择。
-- MongoDB 沿用旧客户端：启用 TLS 且跳过证书校验，明文 MongoDB 会连接失败；连接模型暂无 TLS
-  开关。
 - SQL Server 没有只读事务：只读屏障是语句分类器，最终边界是数据库登录自身的只读权限。
 - 标识符只支持简单 ASCII；带引号、Unicode 或路径的名字会被拒。目录不做条目上限；浏览行数
   上限 200，单元格保留 512 字节后追加省略号。

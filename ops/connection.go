@@ -32,6 +32,7 @@ type kindRules struct {
 	database         bool // a database name is allowed
 	fingerprint      bool // a host fingerprint is allowed
 	allowWrite       bool // the allow-write switch is allowed
+	tls              bool // the TLS option is allowed
 	defaultPort      int  // conventional port; 0 when the kind has none
 }
 
@@ -44,7 +45,7 @@ var kindDefs = [...]struct {
 	{KindPostgres, kindRules{database: true, allowWrite: true, defaultPort: 5432}},
 	{KindMSSQL, kindRules{database: true, allowWrite: true, defaultPort: 1433}},
 	{KindRedis, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true, defaultPort: 6379}},
-	{KindMongoDB, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true, defaultPort: 27017}},
+	{KindMongoDB, kindRules{passwordOptional: true, usernameOptional: true, database: true, allowWrite: true, tls: true, defaultPort: 27017}},
 }
 
 // Valid reports whether k is one of the supported kinds.
@@ -89,6 +90,25 @@ const (
 // Valid reports whether a is one of the supported authentication methods.
 func (a Auth) Valid() bool { return a == AuthPassword || a == AuthKey }
 
+// TLSMode is the closed set of transport security choices for a kind that
+// dials TLS. Off is the default and means a direct, unencrypted connection;
+// verify uses the system roots to check the server certificate; skip-verify
+// encrypts but accepts any certificate, for self-signed lab targets only.
+type TLSMode string
+
+const (
+	TLSOff        TLSMode = "off"
+	TLSVerify     TLSMode = "verify"
+	TLSSkipVerify TLSMode = "skip-verify"
+)
+
+// Valid reports whether m is one of the supported TLS modes.
+func (m TLSMode) Valid() bool { return m == TLSOff || m == TLSVerify || m == TLSSkipVerify }
+
+func supportedTLSModes() string {
+	return string(TLSOff) + "、" + string(TLSVerify) + "、" + string(TLSSkipVerify)
+}
+
 // SourceKind names where a connection came from.
 type SourceKind string
 
@@ -119,7 +139,10 @@ type ConnectionSpec struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Source      Source `json:"source"`
 	AllowWrite  bool   `json:"allow_write,omitempty"`
-	Revision    int64  `json:"revision"`
+	// TLS is the transport choice. An absent value means off (direct), so a
+	// ledger row written before this option existed still loads.
+	TLS      TLSMode `json:"tls,omitempty"`
+	Revision int64   `json:"revision"`
 }
 
 // Connection is one validated connection: exactly one kind, one host and one
@@ -137,6 +160,7 @@ type Connection struct {
 	fingerprint string
 	source      Source
 	allowWrite  bool
+	tls         TLSMode
 	revision    int64
 }
 
@@ -153,6 +177,10 @@ func NewConnection(spec ConnectionSpec) (Connection, error) {
 	spec.Source.Kind = SourceKind(strings.TrimSpace(string(spec.Source.Kind)))
 	spec.Source.FactID = strings.TrimSpace(spec.Source.FactID)
 	spec.Source.Operator = strings.TrimSpace(spec.Source.Operator)
+	spec.TLS = TLSMode(strings.TrimSpace(string(spec.TLS)))
+	if spec.TLS == "" {
+		spec.TLS = TLSOff
+	}
 	if err := validateConnection(spec); err != nil {
 		return Connection{}, err
 	}
@@ -166,6 +194,7 @@ func NewConnection(spec ConnectionSpec) (Connection, error) {
 		fingerprint: spec.Fingerprint,
 		source:      spec.Source,
 		allowWrite:  spec.AllowWrite,
+		tls:         spec.TLS,
 		revision:    spec.Revision,
 	}, nil
 }
@@ -189,6 +218,7 @@ func (c Connection) Database() string    { return c.database }
 func (c Connection) Fingerprint() string { return c.fingerprint }
 func (c Connection) Source() Source      { return c.source }
 func (c Connection) AllowWrite() bool    { return c.allowWrite }
+func (c Connection) TLS() TLSMode        { return c.tls }
 func (c Connection) Revision() int64     { return c.revision }
 func (c Connection) Address() string     { return net.JoinHostPort(c.host, strconv.Itoa(c.DialPort())) }
 
@@ -205,6 +235,7 @@ func (c Connection) Spec() ConnectionSpec {
 		Fingerprint: c.fingerprint,
 		Source:      c.source,
 		AllowWrite:  c.allowWrite,
+		TLS:         c.tls,
 		Revision:    c.revision,
 	}
 }
@@ -277,6 +308,9 @@ func validateConnection(spec ConnectionSpec) error {
 	}
 	if spec.AllowWrite && !rules.allowWrite {
 		return fieldErr("allow_write", "%s 连接没有写操作开关", spec.Kind)
+	}
+	if err := validateTLS(spec.Kind, rules, spec.TLS); err != nil {
+		return err
 	}
 	if err := validateSource(spec.Source); err != nil {
 		return err
@@ -378,6 +412,19 @@ func validateFingerprint(kind Kind, rules kindRules, fingerprint string) error {
 	}
 	if fingerprint != "" && !ValidFingerprint(fingerprint) {
 		return fieldErr("fingerprint", "必须是 SHA256: 加 43 位 base64（得到 %q）", fingerprint)
+	}
+	return nil
+}
+
+// validateTLS checks the closed mode set and its pairing with the kind. Only
+// MongoDB's driver dials TLS, so every other kind must stay at off rather than
+// carry a choice that would be silently ignored.
+func validateTLS(kind Kind, rules kindRules, mode TLSMode) error {
+	if !mode.Valid() {
+		return fieldErr("tls", "必须是 %s 之一（得到 %q）", supportedTLSModes(), mode)
+	}
+	if mode != TLSOff && !rules.tls {
+		return fieldErr("tls", "%s 连接没有 TLS 选项（得到 %q）", kind, mode)
 	}
 	return nil
 }

@@ -72,6 +72,69 @@ func TestInjectedDialerIsUsed(t *testing.T) {
 	}
 }
 
+// The option must decide the wire protocol, not just sit in a struct: off
+// speaks plaintext MongoDB, verify and skip-verify start a TLS handshake. A
+// plain listener sees the first byte the driver sends, which is 0x16 for a TLS
+// ClientHello and the message length's high byte otherwise.
+func TestTLSModeDecidesTheHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		mode    ops.TLSMode
+		wantTLS bool
+	}{
+		{ops.TLSOff, false},
+		{ops.TLSVerify, true},
+		{ops.TLSSkipVerify, true},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			first := make(chan byte, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(5 * time.Second))
+				buf := make([]byte, 1)
+				if _, err := conn.Read(buf); err == nil {
+					first <- buf[0]
+				}
+			}()
+			port := listener.Addr().(*net.TCPAddr).Port
+			connection, err := ops.NewConnection(ops.ConnectionSpec{
+				Kind: ops.KindMongoDB, Host: "127.0.0.1", Port: port, Username: "reader",
+				Auth: ops.AuthPassword, TLS: tc.mode,
+				Source: ops.Source{Kind: ops.SourceManual, Operator: "fixture"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := clientFor(connection, ops.Credential{Password: "secret"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Disconnect(context.Background())
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = client.Ping(ctx, nil)
+			}()
+			select {
+			case b := <-first:
+				if got := b == 0x16; got != tc.wantTLS {
+					t.Fatalf("tls=%s 的首字节是 %#x（TLS=%v），期望 TLS=%v", tc.mode, b, got, tc.wantTLS)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("tls=%s 没有向目标发送任何字节", tc.mode)
+			}
+		})
+	}
+}
+
 func TestBsonToString(t *testing.T) {
 	if got := bsonToString(nil); got != "" {
 		t.Fatalf("nil = %q", got)

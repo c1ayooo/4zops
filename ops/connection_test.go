@@ -267,6 +267,92 @@ func TestValidateChecksBothHalves(t *testing.T) {
 	}
 }
 
+// The TLS option is MongoDB's transport choice: absent means direct (off), the
+// three values are accepted, anything else is named and rejected, and kinds
+// whose drivers do not dial TLS cannot claim it.
+func TestConnectionTLSValidation(t *testing.T) {
+	mongoSpec := func() ConnectionSpec {
+		return ConnectionSpec{
+			Kind: KindMongoDB, Host: "db.example.test", Port: 27017, Username: "reader",
+			Auth: AuthPassword, Source: Source{Kind: SourceManual, Operator: "operator"},
+		}
+	}
+	for _, tc := range []struct {
+		mode TLSMode
+		want TLSMode
+	}{
+		{"", TLSOff},
+		{TLSOff, TLSOff},
+		{TLSVerify, TLSVerify},
+		{TLSSkipVerify, TLSSkipVerify},
+		{"  verify  ", TLSVerify},
+	} {
+		spec := mongoSpec()
+		spec.TLS = tc.mode
+		connection, err := NewConnection(spec)
+		if err != nil {
+			t.Fatalf("tls=%q 被拒: %v", tc.mode, err)
+		}
+		if connection.TLS() != tc.want {
+			t.Fatalf("tls=%q 归一成 %q，期望 %q", tc.mode, connection.TLS(), tc.want)
+		}
+	}
+	for _, mode := range []TLSMode{"on", "require", "VERIFY", "skip_verify"} {
+		spec := mongoSpec()
+		spec.TLS = mode
+		_, err := NewConnection(spec)
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "tls") {
+			t.Fatalf("非法 tls %q 未被点名拒绝: %v", mode, err)
+		}
+	}
+	for _, kind := range []Kind{KindMySQL, KindPostgres, KindMSSQL, KindRedis} {
+		spec := mongoSpec()
+		spec.Kind = kind
+		spec.Port = DefaultPort(kind)
+		spec.TLS = TLSVerify
+		if _, err := NewConnection(spec); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "tls") {
+			t.Fatalf("%s 接受了 TLS 选项: %v", kind, err)
+		}
+		spec.TLS = TLSOff
+		if _, err := NewConnection(spec); err != nil {
+			t.Fatalf("%s 拒绝了默认 TLS=off: %v", kind, err)
+		}
+	}
+	ssh := manualSpec()
+	ssh.TLS = TLSSkipVerify
+	if _, err := NewConnection(ssh); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "tls") {
+		t.Fatalf("SSH 接受了 TLS 选项: %v", err)
+	}
+
+	// A ledger row written before the option existed has no tls field; it must
+	// load as the direct default rather than fail or become TLS.
+	var legacy Connection
+	if err := json.Unmarshal([]byte(`{"kind":"mongodb","host":"db.example.test","port":27017,"username":"reader","auth":"password","source":{"kind":"manual","operator":"op"}}`), &legacy); err != nil {
+		t.Fatalf("缺 tls 字段的旧台账行载入失败: %v", err)
+	}
+	if legacy.TLS() != TLSOff {
+		t.Fatalf("缺 tls 字段的旧台账行按 %q 载入，期望 off", legacy.TLS())
+	}
+
+	spec := mongoSpec()
+	spec.TLS = TLSVerify
+	original, err := NewConnection(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Connection
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.TLS() != TLSVerify {
+		t.Fatalf("tls=verify 往返后变成 %q（%s）", decoded.TLS(), raw)
+	}
+}
+
 func TestConnectionJSONRoundTrip(t *testing.T) {
 	original := mustConnection(t, ConnectionSpec{
 		Kind: KindMySQL, Host: "db.example.test", Port: 3306, Username: "reader", Auth: AuthPassword,
