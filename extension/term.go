@@ -14,8 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,8 +25,6 @@ import (
 	"github.com/c1ayooo/4zops/ops/probe"
 	"github.com/c1ayooo/4zops/ops/proxydial"
 )
-
-const maxTerminalTicket = 1 << 20
 
 type sessionStarter interface {
 	Start(context.Context, runtimeproc.Spec, runtimeproc.Attachment) (runtimeproc.Info, error)
@@ -246,27 +242,10 @@ func (e *Extension) releaseTerminal(target string) {
 	e.termMu.Unlock()
 }
 
-func readTerminalTask(path string) (probe.Task, error) {
-	info, err := os.Stat(path)
+func readTerminalTask(name string) (probe.Task, error) {
+	raw, err := readPrivateTicket(name)
 	if err != nil {
-		return probe.Task{}, errors.New("SSH 终端任务票据无法读取")
-	}
-	if info.Size() > maxTerminalTicket {
-		_ = os.Remove(path)
-		return probe.Task{}, errors.New("SSH 终端任务票据过大")
-	}
-	// Windows synthesises a permission string for regular files; the 0600
-	// ticket contract is a POSIX property. The file is still deleted before
-	// use, and Windows nodes rely on the case directory ACL.
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		_ = os.Remove(path)
-		return probe.Task{}, errors.New("SSH 终端任务票据权限过宽")
-	}
-	raw, err := os.ReadFile(path)
-	// One-time ticket: gone before the credential can be replayed.
-	_ = os.Remove(path)
-	if err != nil {
-		return probe.Task{}, errors.New("SSH 终端任务票据无法读取")
+		return probe.Task{}, err
 	}
 	var task probe.Task
 	if err := json.Unmarshal(raw, &task); err != nil {

@@ -42,6 +42,9 @@ type Extension struct {
 	termTotal  int
 	termIdle   time.Duration
 	termLive   time.Duration
+
+	fileMu     sync.Mutex
+	fileActive int
 }
 
 const (
@@ -52,6 +55,8 @@ const (
 	// SSHTerminalIdle is how long a session may have no input or output before
 	// the node closes it. It is reported as a normal close, not retried.
 	SSHTerminalIdle = 30 * time.Minute
+	// MaxFileTransfers bounds concurrent upload/download sessions on one node.
+	MaxFileTransfers = 4
 )
 
 // New builds the extension and installs the database drivers the executor

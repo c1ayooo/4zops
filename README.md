@@ -5,9 +5,9 @@
 内存里存在，控制台的接口面永远不回显。
 
 第一版三类通道：SSH 终端、数据库客户端、SFTP 文件上传下载。本仓现在有协议库（连接模型、
-唯一一份校验、封存与拨号接口、SSH 与数据库半边含只读/写查询、目录级文件操作）和引擎适配
-`extension/`（节点执行体装配，操作词表 `probe`/`catalog`/`browse`/`query`/`list`/`mkdir`/
-`rename`/`delete`）；SSH 终端交互流、大文件传输与前端在后续工单里加。
+唯一一份校验、封存与拨号接口、SSH 与数据库半边含只读/写查询、目录级文件操作、分块传输帧）
+和引擎适配 `extension/`（节点执行体装配，操作词表 `probe`/`catalog`/`browse`/`query`/`list`/
+`mkdir`/`rename`/`delete`，以及 PTY 桥上的 `ssh` 终端源与 `file` 传输源）；前端在外壳仓。
 
 ## 在 4zrcin 里的位置
 
@@ -33,11 +33,12 @@ ops/                    协议库，只依赖标准库、golang.org/x/crypto/ssh
   revision.go           修订号冲突判定
   db.go / db_rows.go    数据库目录、浏览、只读查询与版本探测
   probe/                节点侧执行体核心：Task/Receipt、封闭操作词、错误码
+  transfer/             分块上传下载的帧协议、任务校验、大小上限与失败码
   drivers/              五种数据库驱动（按类型注册）与一次性全量注册入口
   proxydial/            可选 HTTP CONNECT 拨号器
   internal/dbutil/      SQL 词法助手
   internal/sshtest/     测试用的本机回环 SSH/SFTP 假服务，不执行任何命令
-extension/              引擎适配：ops 命令与节点 PTY 的 SSH 会话源（依赖引擎 fork）
+extension/              引擎适配：ops 命令、节点 PTY 的 SSH 终端源与 file 传输源（依赖引擎 fork）
 docs/                   能力范围、接口与已知限制
 ```
 
