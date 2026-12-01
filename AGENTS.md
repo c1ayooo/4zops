@@ -3,9 +3,9 @@
 ## 这个仓是什么
 
 4zrcin 的远程操作引擎：`ops/` 是协议库（连接模型与唯一一份校验、Sealer/Dialer 接口、
-SSH 客户端、带预算的目录读取、密钥对生成）；`extension/` 是给 harness 的节点侧执行体装配，
-在后续工单里创建。两个消费者：外壳 4zrcin 只 import `ops/`；引擎 cyber-harness 经
-`extension/` 装配执行体。
+SSH 客户端、数据库客户端、带预算的目录读取、文件操作、分块传输帧、密钥对生成）；
+`extension/` 是给 harness 的节点侧执行体装配，并挂 SSH 终端与文件传输两个 PTY 会话源。
+两个消费者：外壳 4zrcin 只 import `ops/`；引擎 cyber-harness 经 `extension/` 装配执行体。
 
 ## 动手前必读
 
