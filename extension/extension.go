@@ -14,27 +14,36 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/chainreactors/cyber/core/egress"
 	"github.com/chainreactors/cyber/core/extension"
 	procbus "github.com/chainreactors/cyber/core/proc"
 	coretool "github.com/chainreactors/cyber/core/tool"
 
+	"github.com/c1ayooo/4zops/ops"
 	"github.com/c1ayooo/4zops/ops/drivers"
 	"github.com/c1ayooo/4zops/ops/probe"
 	"github.com/c1ayooo/4zops/ops/proxydial"
 )
 
-// Config configures the extension. The node has no per-instance knob: the
-// egress endpoint is borrowed from the composition.
-type Config struct{}
+// Config configures the extension. Proxy is the executor's only routing input:
+// empty (the default) dials the target from the node's own network, which is
+// what the control plane relies on. The engine's model-tool egress endpoint is
+// deliberately not borrowed: that proxy requires a per-call lease, and an ops
+// task is not a model tool call, so every dial through it would be refused.
+// Only an embedding product that sets Proxy explicitly routes through HTTP
+// CONNECT.
+type Config struct {
+	Proxy string
+}
 
 // Extension contributes the ops command.
 type Extension struct {
-	endpoint egress.Endpoint
+	proxy    string
 	sessions procbus.Sessions
 
 	termMu     sync.Mutex
@@ -61,24 +70,19 @@ const (
 
 // New builds the extension and installs the database drivers the executor
 // serves.
-func New(Config) *Extension {
+func New(cfg Config) *Extension {
 	drivers.Register()
-	return &Extension{termIdle: SSHTerminalIdle, termLive: time.Minute}
+	return &Extension{proxy: cfg.Proxy, termIdle: SSHTerminalIdle, termLive: time.Minute}
 }
 
 // CommandName is the registered native command.
 const CommandName = "ops"
 
 func (e *Extension) Load(scope *extension.Scope) error {
-	endpoint, err := extension.Use[egress.Endpoint](scope)
-	if err != nil {
-		return err
-	}
 	sessions, err := extension.Use[procbus.Sessions](scope)
 	if err != nil {
 		return err
 	}
-	e.endpoint = endpoint
 	e.sessions = sessions
 	usage := "ops " + probe.OpList + " --task <file>"
 	return extension.Add(scope, coretool.Command{
@@ -164,7 +168,7 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 		})
 		return nil, nil
 	}
-	dialer, err := proxydial.New(e.proxyURL())
+	dialer, err := e.dialer()
 	if err != nil {
 		writeReceipt(execution.Stdout, probe.Receipt{
 			RequestID: task.RequestID,
@@ -177,11 +181,15 @@ func (e *Extension) run(ctx context.Context, execution *coretool.Execution) (any
 	return nil, nil
 }
 
-func (e *Extension) proxyURL() string {
-	if e == nil || e.endpoint == nil {
-		return ""
+// dialer is the one dial point for the command, the SSH terminal and file
+// transfer. An empty Proxy returns a direct dialer, so the default path never
+// constructs proxydial and never reaches the engine's model-tool lease proxy;
+// only an explicitly configured proxy goes through HTTP CONNECT.
+func (e *Extension) dialer() (ops.Dialer, error) {
+	if e == nil || strings.TrimSpace(e.proxy) == "" {
+		return &net.Dialer{Timeout: 10 * time.Second}, nil
 	}
-	return e.endpoint.ProxyURL()
+	return proxydial.New(e.proxy)
 }
 
 func writeReceipt(w io.Writer, receipt probe.Receipt) {

@@ -24,7 +24,7 @@ SSH 客户端、目录级文件操作，以及数据库半边（五种类型的�
 | SSH 终端（`kind=ssh` PTY 源） | 支持 | 理论可用（`ShapeExtern`，不依赖本地伪终端）；真实 Windows 运行时未验收 | 没有 AOP 终端端点，控制面回 400，不假装建立会话 |
 | 文件上传下载（`kind=file` PTY 源） | 支持 | 理论可用；真实 Windows 运行时未验收 | 没有 AOP 终端端点，控制面回 400 |
 
-本地/直连节点的请求类操作从引擎的 egress endpoint 构造拨号器（没有代理时直连）；隧道节点没有自己的代理配置，请求从节点主机网络出网。Windows 跳过票据的 POSIX 权限位，依赖 case 目录 ACL。
+ops 执行体从承载节点的网络直连目标：代理是执行体的显式输入（`extension.Config.Proxy`），默认空即直连。它不借用引擎面向模型工具的 egress endpoint——那个代理要求每次调用携带 lease，ops 任务没有；操作员配置的节点出网代理对 ops 也不生效（已知边界）。只有嵌入式使用方显式设置 `Proxy` 时才经 `ops/proxydial` 走 HTTP CONNECT。隧道节点没有自己的代理配置，请求同样从节点主机网络出网。Windows 跳过票据的 POSIX 权限位，依赖 case 目录 ACL。
 
 ## 连接模型
 
@@ -209,8 +209,10 @@ ops.RegisterDBDriver(postgres.Driver())
 - `ops/drivers` 注册五种数据库驱动；协议库本身仍不 import 驱动。
 - 凭据交接：本地/直连节点由控制面在 case 目录写一次性任务票据（0600，执行体读后即删）；
   隧道节点把同一个 `Task` 放在认证的指令体里（`/node/next` → `/node/ops-result`）。
-- 节点出网：本地/直连节点的命令执行体从引擎的 egress endpoint 构造 `proxydial`
-  （HTTP CONNECT）或在没有代理时直连；隧道启动器没有自己的代理配置，探测从节点主机网络直连。
+- 节点出网：ops 执行体从节点自己的网络直连，默认不使用任何代理。引擎的 egress endpoint
+  是模型工具的 lease 代理，ops 不借用；操作员配置的节点出网代理对 ops 不生效（已知边界）。
+  只有嵌入式使用方显式设置 `extension.Config.Proxy` 时才经 `proxydial` 走 HTTP CONNECT。
+  隧道启动器没有自己的代理配置，探测同样从节点主机网络直连。
 
 ## SSH 终端交互流
 

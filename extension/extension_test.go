@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/chainreactors/cyber/core/egress"
 	coretool "github.com/chainreactors/cyber/core/tool"
 
 	"github.com/c1ayooo/4zops/internal/sshtest"
@@ -44,7 +43,7 @@ func runCommand(t *testing.T, args ...string) (probe.Receipt, string) {
 
 func runCommandContext(t *testing.T, ctx context.Context, args ...string) (probe.Receipt, string) {
 	t.Helper()
-	e := &Extension{endpoint: egress.Disabled()}
+	e := &Extension{}
 	var out bytes.Buffer
 	_, err := e.run(ctx, &coretool.Execution{Args: args, Stdout: &out})
 	if err != nil {
@@ -98,7 +97,7 @@ func TestCommandRejectsModelSession(t *testing.T) {
 	// The gate is the engine's structural operator-command marker, not a
 	// session title: a model bash execution never carries it, and no ID or
 	// title string can stand in for it.
-	e := &Extension{endpoint: egress.Disabled()}
+	e := &Extension{}
 	for _, id := range []string{"model-session", "4zrcin ops probe"} {
 		var out bytes.Buffer
 		if _, err := e.run(context.Background(), &coretool.Execution{ID: id, Stdout: &out}); err != nil {

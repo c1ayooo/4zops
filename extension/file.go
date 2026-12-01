@@ -25,15 +25,15 @@ import (
 	"github.com/pkg/sftp"
 
 	"github.com/c1ayooo/4zops/ops"
-	"github.com/c1ayooo/4zops/ops/proxydial"
 	"github.com/c1ayooo/4zops/ops/transfer"
 )
 
 const transferProgressStep = transfer.MaxFramePayload
 
 // FileOpener is the PTY bridge's kind=file source. It shares the terminal
-// opener's session registry and egress endpoint; Load supplies both before the
-// bridge calls it.
+// opener's session registry; Load supplies it before the bridge calls the
+// opener. Dialing uses the extension's explicit proxy input (empty means
+// direct), never the engine's model-tool egress endpoint.
 func (e *Extension) FileOpener() runtimeproc.OpenFunc {
 	return func(ctx context.Context, spec runtimeproc.OpenSpec) (runtimeproc.OpenResult, error) {
 		if e == nil || e.sessions == nil {
@@ -53,6 +53,10 @@ func (e *Extension) FileOpener() runtimeproc.OpenFunc {
 		connection, err := ops.NewConnection(task.Connection)
 		if err != nil {
 			return runtimeproc.OpenResult{}, err
+		}
+		dialer, err := e.dialer()
+		if err != nil {
+			return runtimeproc.OpenResult{}, fmt.Errorf("节点出网代理不可用：%w", err)
 		}
 		if !e.acquireFile() {
 			return runtimeproc.OpenResult{}, fmt.Errorf("文件传输忙：节点并发传输已达上限（%d），请稍后再试", MaxFileTransfers)
@@ -82,7 +86,7 @@ func (e *Extension) FileOpener() runtimeproc.OpenFunc {
 		}
 		completed := make(chan runtimeproc.Result, 1)
 		go func() {
-			result := runFileSession(sessionCtx, task, connection, e.proxyURL(), input, outputWriter, setTransport)
+			result := runFileSession(sessionCtx, task, connection, dialer, input, outputWriter, setTransport)
 			closeTransport()
 			closeOutput()
 			release()
@@ -133,14 +137,10 @@ func (e *Extension) FileOpener() runtimeproc.OpenFunc {
 // returns before this work so the engine sees Opened immediately and does not
 // retry a slow target with an already-consumed one-time ticket. Dial and SFTP
 // failures become named Error frames instead of an Open failure.
-func runFileSession(ctx context.Context, task transfer.Task, connection ops.Connection, proxyURL string, input io.Reader, output io.Writer, setTransport func(func())) runtimeproc.Result {
+func runFileSession(ctx context.Context, task transfer.Task, connection ops.Connection, dialer ops.Dialer, input io.Reader, output io.Writer, setTransport func(func())) runtimeproc.Result {
 	fail := func(code, message string) runtimeproc.Result {
 		_ = transfer.JSONFrame(output, transfer.FrameError, transfer.Failure{Code: code, Message: message})
 		return runtimeproc.Result{Err: errors.New(message), Exited: true, ExitCode: 1}
-	}
-	dialer, err := proxydial.New(proxyURL)
-	if err != nil {
-		return fail(transfer.CodeFailed, "节点出网代理不可用："+err.Error())
 	}
 	credential := task.Credential
 	task.Credential = transfer.Credential{}
