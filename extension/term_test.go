@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chainreactors/cyber/core/egress"
 	procbus "github.com/chainreactors/cyber/core/proc"
 	runtimeproc "github.com/chainreactors/utils/proc"
 
@@ -56,7 +55,7 @@ func terminalExtension(t *testing.T) (*Extension, *procbus.Manager) {
 	t.Helper()
 	manager := procbus.NewManager()
 	t.Cleanup(func() { manager.Shutdown() })
-	return &Extension{endpoint: egress.Disabled(), sessions: manager}, manager
+	return &Extension{sessions: manager}, manager
 }
 
 func TestSSHTerminalOpenerCarriesInputOutputResize(t *testing.T) {

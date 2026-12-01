@@ -23,7 +23,6 @@ import (
 
 	"github.com/c1ayooo/4zops/ops"
 	"github.com/c1ayooo/4zops/ops/probe"
-	"github.com/c1ayooo/4zops/ops/proxydial"
 )
 
 type sessionStarter interface {
@@ -33,7 +32,8 @@ type sessionStarter interface {
 // TerminalOpener is the PTY bridge's kind=ssh source. It is a closure over the
 // extension because the composition installs the bridge before either
 // extension is loaded; by the time the opener is called, Load has supplied the
-// session registry and egress endpoint.
+// session registry. Dialing uses the extension's explicit proxy input (empty
+// means direct), never the engine's model-tool egress endpoint.
 func (e *Extension) TerminalOpener() runtimeproc.OpenFunc {
 	return func(ctx context.Context, spec runtimeproc.OpenSpec) (runtimeproc.OpenResult, error) {
 		if e == nil || e.sessions == nil {
@@ -67,7 +67,7 @@ func (e *Extension) TerminalOpener() runtimeproc.OpenFunc {
 			Password: task.Credential.Password, PrivateKey: task.Credential.PrivateKey,
 			Passphrase: task.Credential.Passphrase,
 		}
-		dialer, err := proxydial.New(e.proxyURL())
+		dialer, err := e.dialer()
 		if err != nil {
 			return fail(fmt.Errorf("节点出网代理不可用：%w", err))
 		}

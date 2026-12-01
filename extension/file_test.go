@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/chainreactors/cyber/core/egress"
 	procbus "github.com/chainreactors/cyber/core/proc"
 	runtimeproc "github.com/chainreactors/utils/proc"
 	"github.com/pkg/sftp"
@@ -61,7 +60,7 @@ func transferExtension(t *testing.T) (*Extension, *procbus.Manager) {
 	t.Helper()
 	manager := procbus.NewManager()
 	t.Cleanup(func() { manager.Shutdown() })
-	return &Extension{endpoint: egress.Disabled(), sessions: manager}, manager
+	return &Extension{sessions: manager}, manager
 }
 
 func openTransfer(t *testing.T, extension *Extension, task transfer.Task, name string) runtimeproc.Info {
